@@ -92,6 +92,6 @@ lynx-voice-ui [--mode pill|dashboard] [--state idle|listening|streaming|correcti
 
 ## 5. 录音提示窗口
 
-透明录音提示通过 `HostCapabilities` 查询 `WindowPresentation::Overlay` 支持情况。支持时显式请求悬浮窗，另行关闭边框和键盘聚焦，使用 `OverlayAnchor` 设置位置。默认在屏幕底部向内偏移 8 个逻辑像素。设置界面和非透明预览保持普通窗口。
+透明录音提示通过 `HostCapabilities` 查询 `WindowPresentation::Overlay` 支持情况。支持时通过 `WindowPresentation::Overlay(OverlayConfig { anchor })` 同时指定悬浮窗及其位置，并独立关闭边框和键盘聚焦。默认在屏幕底部向内偏移 8 个逻辑像素。设置界面和非透明预览保持普通窗口。
 
-Linux 的原生悬浮层需要 EGL 和 Wayland Layer Shell。缺少该能力时，应用选择带定位提示的普通窗口，实际位置、层级和隐藏行为受桌面环境限制。使用 `scripts/test-overlay-lifecycle.sh` 在隔离的 niri 会话中验证原生悬浮层。
+Linux 的原生悬浮层需要 EGL 和 Wayland Layer Shell。缺少该能力时，应用选择由系统定位的普通窗口，实际位置、层级和隐藏行为受桌面环境限制。使用 `scripts/test-overlay-lifecycle.sh` 在隔离的 niri 会话中验证原生悬浮层。

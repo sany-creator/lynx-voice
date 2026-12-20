@@ -11,7 +11,7 @@ mod state;
 mod theme;
 
 use lynx_dioxus::prelude::*;
-use lynx_host::{HostCapabilities, OverlayAnchor, WindowConfig, WindowPresentation};
+use lynx_host::{HostCapabilities, OverlayAnchor, OverlayConfig, WindowConfig, WindowPresentation};
 
 use crate::ipc::start_ipc_listener;
 use crate::model::{AppState, CliConfig, ViewMode, VoiceState, default_ipc_socket_path};
@@ -56,8 +56,10 @@ fn pill_window(cfg: &CliConfig, capabilities: HostCapabilities) -> WindowConfig 
     }
 
     // Keep the ordinary window path available on desktops without a native overlay layer.
-    let presentation = if capabilities.supports_presentation(WindowPresentation::Overlay) {
-        WindowPresentation::Overlay
+    let presentation = if capabilities.contains(HostCapabilities::OVERLAY) {
+        WindowPresentation::Overlay(OverlayConfig {
+            anchor: OverlayAnchor::new(cfg.anchor, 0.0, 8.0),
+        })
     } else {
         WindowPresentation::Window
     };
@@ -66,7 +68,6 @@ fn pill_window(cfg: &CliConfig, capabilities: HostCapabilities) -> WindowConfig 
         .with_decorations(false)
         .with_transparent(true)
         .with_focusable(false)
-        .with_overlay_anchor(OverlayAnchor::new(cfg.anchor, 0.0, 8.0))
         .with_background_color(0x0000_0000)
 }
 
@@ -135,21 +136,20 @@ mod tests {
         );
         let native = HostCapabilities::WINDOW.union(HostCapabilities::OVERLAY);
         let overlay = pill_window(&cfg, native);
-        assert_eq!(overlay.presentation, WindowPresentation::Overlay);
         assert!(overlay.transparent && !overlay.focusable && !overlay.decorations);
         assert_eq!(
-            overlay.overlay_anchor,
-            Some(OverlayAnchor::new(lynx_host::ScreenAnchor::Top, 0.0, 8.0))
+            overlay.presentation,
+            WindowPresentation::Overlay(OverlayConfig {
+                anchor: OverlayAnchor::new(lynx_host::ScreenAnchor::Top, 0.0, 8.0),
+            })
         );
 
         let ordinary = pill_window(&cfg, HostCapabilities::WINDOW);
         assert_eq!(ordinary.presentation, WindowPresentation::Window);
-        assert_eq!(ordinary.overlay_anchor, overlay.overlay_anchor);
         assert!(!ordinary.focusable);
 
         cfg.transparent = false;
         let preview = pill_window(&cfg, native);
         assert_eq!(preview.presentation, WindowPresentation::Window);
-        assert!(preview.overlay_anchor.is_none());
     }
 }
