@@ -37,7 +37,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-"${VD_BIN}" --engine mock --commit dry-run --socket "${SOCK}" >"${TMP_DIR}/daemon.log" 2>&1 &
+"${VD_BIN}" --engine mock --commit dry-run --no-ui --socket "${SOCK}" >"${TMP_DIR}/daemon.log" 2>&1 &
 DPID=$!
 for _ in $(seq 1 40); do
   [[ -S "${SOCK}" ]] && break

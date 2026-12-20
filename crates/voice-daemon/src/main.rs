@@ -22,6 +22,8 @@ OPTIONS:
     --libopus <path>       Explicit path to system libopus.so.0
     --cloud-timeout-ms <n> WebSocket connect timeout (default: 4000)
     --commit <mode>        Commit router: dry-run | wl-copy | wtype (default: dry-run)
+    --ui-bin <path>        Explicit path to lynx-voice-ui binary (defaults to sibling)
+    --no-ui                Do not spawn the floating pill UI subprocess
     --no-warmup            Skip pre-warming default ASR engine at startup
     -h, --help             Show this help message"
     );
@@ -68,6 +70,13 @@ fn parse_args() -> Result<Option<DaemonConfig>, String> {
             "--commit" => {
                 let val = args.next().ok_or("missing value for --commit")?;
                 cfg.commit_mode = CommitMode::from_str(&val)?;
+            }
+            "--ui-bin" => {
+                let val = args.next().ok_or("missing value for --ui-bin")?;
+                cfg.ui_bin = Some(PathBuf::from(val));
+            }
+            "--no-ui" => {
+                cfg.spawn_ui = false;
             }
             "--no-warmup" => {
                 cfg.warmup_on_start = false;

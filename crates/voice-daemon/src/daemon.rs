@@ -98,6 +98,8 @@ pub struct DaemonConfig {
     pub doubao: DoubaoConfig,
     pub warmup_on_start: bool,
     pub preroll_on_start_ms: u32,
+    pub spawn_ui: bool,
+    pub ui_bin: Option<PathBuf>,
 }
 
 impl Default for DaemonConfig {
@@ -109,6 +111,8 @@ impl Default for DaemonConfig {
             doubao: DoubaoConfig::default(),
             warmup_on_start: true,
             preroll_on_start_ms: 300,
+            spawn_ui: true,
+            ui_bin: None,
         }
     }
 }
@@ -883,6 +887,11 @@ pub fn run_daemon(cfg: DaemonConfig) -> io::Result<()> {
         .name("voice-worker".into())
         .spawn(move || worker.run_loop(job_rx))?;
 
+    let mut ui_supervisor = cfg
+        .spawn_ui
+        .then(|| crate::ui::UiSupervisor::spawn(&cfg.socket_path, cfg.ui_bin.as_deref()))
+        .flatten();
+
     loop {
         if shutdown.load(Ordering::Acquire) || SIGNAL_SHUTDOWN.load(Ordering::Acquire) {
             break;
@@ -933,6 +942,9 @@ pub fn run_daemon(cfg: DaemonConfig) -> io::Result<()> {
     }
 
     signal_active_ctl(&shared, None, CTL_CANCEL);
+    if let Some(mut ui) = ui_supervisor.take() {
+        ui.stop();
+    }
     let _ = job_tx.send(WorkerJob::Shutdown);
     let _ = worker_handle.join();
     let _ = std::fs::remove_file(&cfg.socket_path);
