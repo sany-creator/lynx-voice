@@ -848,8 +848,64 @@ fn prepare_socket_path(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+struct DaemonInstanceGuard {
+    #[cfg(target_os = "linux")]
+    _listener: Option<UnixListener>,
+}
+
+#[cfg(target_os = "linux")]
+fn daemon_lock_id(socket_path: &Path) -> u64 {
+    let normalized =
+        std::fs::canonicalize(socket_path).unwrap_or_else(|_| socket_path.to_path_buf());
+    // Deterministic 64-bit FNV-1a hash of the daemon socket path.
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in normalized.as_os_str().as_encoded_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
+}
+
+fn try_acquire_daemon_lock(socket_path: &Path) -> Option<DaemonInstanceGuard> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::linux::net::SocketAddrExt;
+        use std::os::unix::net::SocketAddr;
+
+        let id = daemon_lock_id(socket_path);
+        let name = format!("lynx-voice-daemon-{id:016x}");
+        let Ok(addr) = SocketAddr::from_abstract_name(name.as_bytes()) else {
+            return Some(DaemonInstanceGuard { _listener: None });
+        };
+        match UnixListener::bind_addr(&addr) {
+            Ok(listener) => Some(DaemonInstanceGuard {
+                _listener: Some(listener),
+            }),
+            Err(err) if err.kind() == io::ErrorKind::AddrInUse => None,
+            Err(err) => {
+                eprintln!("[daemon] single-instance lock error: {err}");
+                Some(DaemonInstanceGuard { _listener: None })
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = socket_path;
+        Some(DaemonInstanceGuard {})
+    }
+}
+
 /// Run the Unix domain socket daemon until `shutdown` command or `SIGINT`/`SIGTERM`.
 pub fn run_daemon(cfg: DaemonConfig) -> io::Result<()> {
+    let Some(_instance_guard) = try_acquire_daemon_lock(&cfg.socket_path) else {
+        eprintln!(
+            "[daemon] another instance already running for {}; exiting",
+            cfg.socket_path.display()
+        );
+        return Ok(());
+    };
+
     SIGNAL_SHUTDOWN.store(false, Ordering::SeqCst);
     #[cfg(unix)]
     install_signal_handlers();
@@ -1426,5 +1482,26 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn daemon_single_instance_lock_prevents_duplicates_and_releases() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let pid = std::process::id();
+        let sock_a = PathBuf::from(format!("/tmp/vd-lock-a-{pid}-{nonce}.sock"));
+        let sock_b = PathBuf::from(format!("/tmp/vd-lock-b-{pid}-{nonce}.sock"));
+
+        let g1 = try_acquire_daemon_lock(&sock_a).expect("first daemon lock should succeed");
+        assert!(
+            try_acquire_daemon_lock(&sock_a).is_none(),
+            "second daemon lock for same socket must be rejected"
+        );
+        let _gb = try_acquire_daemon_lock(&sock_b).expect("different socket should succeed");
+
+        drop(g1);
+        let _g2 = try_acquire_daemon_lock(&sock_a).expect("lock should release on drop");
     }
 }

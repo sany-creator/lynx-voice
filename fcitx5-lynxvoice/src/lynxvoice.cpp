@@ -5,8 +5,10 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <fcntl.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <fcitx-config/iniparser.h>
@@ -137,6 +139,58 @@ std::string LynxVoiceAddon::resolvedSocketPath() const {
     return "/tmp/lynx-voice.sock";
 }
 
+void LynxVoiceAddon::maybeAutostartDaemon() {
+    if (autostartAttempted_) {
+        return;
+    }
+    autostartAttempted_ = true;
+
+    // Only auto-start the default local daemon; leave custom SocketPath overrides alone.
+    if (!config_.socketPath.value().empty()) {
+        return;
+    }
+    if (const char *disable = std::getenv("LYNX_VOICE_NO_AUTOSTART");
+        disable && disable[0] != '\0') {
+        return;
+    }
+
+    const std::string bin = resolveLynxVoiceBin();
+    FCITX_INFO() << "lynxvoice: ensuring voice-daemon via " << bin << " ensure";
+
+    // Double-fork so `lynx-voice ensure` runs detached in its own session with zero zombies
+    // and never blocks fcitx5's event loop.
+    const pid_t mid = ::fork();
+    if (mid < 0) {
+        FCITX_WARN() << "lynxvoice: fork failed while auto-starting daemon: "
+                     << std::strerror(errno);
+        return;
+    }
+    if (mid == 0) {
+        ::setsid();
+        const pid_t leaf = ::fork();
+        if (leaf == 0) {
+            const int devnull = ::open("/dev/null", O_RDWR | O_CLOEXEC);
+            if (devnull >= 0) {
+                ::dup2(devnull, STDIN_FILENO);
+                ::dup2(devnull, STDOUT_FILENO);
+                ::dup2(devnull, STDERR_FILENO);
+                if (devnull > STDERR_FILENO) {
+                    ::close(devnull);
+                }
+            }
+            char arg0[] = "lynx-voice";
+            char arg1[] = "ensure";
+            char *argv[] = {arg0, arg1, nullptr};
+            ::execvp(bin.c_str(), argv);
+            ::_exit(127);
+        }
+        ::_exit(0);
+    }
+    int status = 0;
+    while (::waitpid(mid, &status, 0) < 0 && errno == EINTR) {
+    }
+}
+
 void LynxVoiceAddon::connectSocket() {
     if (fd_ >= 0) {
         return;
@@ -165,6 +219,9 @@ void LynxVoiceAddon::connectSocket() {
     const int rc = ::connect(
         fd, reinterpret_cast<const struct sockaddr *>(&addr), sizeof(addr));
     if (rc < 0 && errno != EINPROGRESS && errno != EAGAIN) {
+        if (errno == ENOENT || errno == ECONNREFUSED) {
+            maybeAutostartDaemon();
+        }
         if (!loggedDisconnect_) {
             FCITX_INFO() << "lynxvoice: waiting for voice-daemon at " << path
                          << " (" << std::strerror(errno) << ")";
@@ -181,6 +238,7 @@ void LynxVoiceAddon::connectSocket() {
     readBuf_.clear();
 
     if (connected_) {
+        autostartAttempted_ = true;
         reconnectAttempt_ = 0;
         loggedDisconnect_ = false;
         FCITX_INFO() << "lynxvoice: connected to " << path;

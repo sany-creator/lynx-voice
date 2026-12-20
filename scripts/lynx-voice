@@ -38,6 +38,38 @@ case "${cmd}" in
   start|up)
     exec "${ROOT_DIR}/scripts/start.sh" "$@"
     ;;
+  ensure)
+    VD_BIN="${ROOT_DIR}/target/release/voice-daemon"
+    if [[ ! -x "${VD_BIN}" || ! -x "${UI_BIN}" ]]; then
+      exit 1
+    fi
+    if [[ -S "${SOCK}" && -x "${VC_BIN}" ]] && "${VC_BIN}" --socket "${SOCK}" status >/dev/null 2>&1; then
+      exit 0
+    fi
+    if command -v systemctl >/dev/null 2>&1 && systemctl --user is-active --quiet lynx-voice-daemon 2>/dev/null; then
+      exit 0
+    fi
+    mkdir -p "${LOG_DIR}"
+    if command -v systemd-run >/dev/null 2>&1 && systemctl --user status >/dev/null 2>&1; then
+      systemctl --user reset-failed lynx-voice-daemon >/dev/null 2>&1 || true
+      env_args=()
+      for var in WAYLAND_DISPLAY DISPLAY XDG_RUNTIME_DIR XDG_SESSION_TYPE DBUS_SESSION_BUS_ADDRESS HOME PATH; do
+        if [[ -n "${!var:-}" ]]; then
+          env_args+=("--setenv=${var}=${!var}")
+        fi
+      done
+      exec systemd-run --user --quiet --collect --unit="lynx-voice-daemon" \
+        "${env_args[@]}" \
+        --property="Restart=on-failure" \
+        --property="RestartSec=1" \
+        --property="StandardOutput=append:${LOG_DIR}/daemon.log" \
+        --property="StandardError=append:${LOG_DIR}/daemon.log" \
+        -- "${VD_BIN}" --engine doubao --commit dry-run --socket "${SOCK}" --ui-bin "${UI_BIN}"
+    else
+      nohup "${VD_BIN}" --engine doubao --commit dry-run --socket "${SOCK}" --ui-bin "${UI_BIN}" \
+        >>"${LOG_DIR}/daemon.log" 2>&1 </dev/null &
+    fi
+    ;;
   stop|down)
     exec "${ROOT_DIR}/scripts/stop.sh" "$@"
     ;;
@@ -74,6 +106,7 @@ case "${cmd}" in
 
 命令：
   start (默认)  启动语音输入
+  ensure        若后台未运行则自动拉起
   stop          停止语音输入
   restart       重启服务
   status        查看运行状态（加 --raw 查看详细信息）

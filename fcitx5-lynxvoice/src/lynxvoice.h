@@ -49,31 +49,35 @@ inline bool isInPath(const char *name) {
     return false;
 }
 
-inline std::string resolveSettingsCommand() {
+inline std::string resolveLynxVoiceBin() {
     // 1. Explicit override via environment variable.
     if (const char *overrideBin = std::getenv("LYNX_VOICE_BIN");
         overrideBin && overrideBin[0] != '\0') {
-        return std::string(overrideBin) + " settings";
+        return std::string(overrideBin);
     }
     // 2. Prefer bare command name when discoverable via $PATH (no hardcoded user path).
     if (isInPath("lynx-voice")) {
-        return "lynx-voice settings";
+        return "lynx-voice";
     }
     // 3. Fallback for minimal GUI environments whose $PATH omits user bin dirs.
     if (const char *xdgBin = std::getenv("XDG_BIN_HOME");
         xdgBin && xdgBin[0] != '\0') {
         std::string path = std::string(xdgBin) + "/lynx-voice";
         if (::access(path.c_str(), X_OK) == 0) {
-            return path + " settings";
+            return path;
         }
     }
     if (const char *home = std::getenv("HOME"); home && home[0] != '\0') {
         std::string path = std::string(home) + "/.local/bin/lynx-voice";
         if (::access(path.c_str(), X_OK) == 0) {
-            return path + " settings";
+            return path;
         }
     }
-    return "lynx-voice settings";
+    return "lynx-voice";
+}
+
+inline std::string resolveSettingsCommand() {
+    return resolveLynxVoiceBin() + " settings";
 }
 
 // Exposed to `fcitx5-configtool` so users jump straight into LynxVoice's own Settings panel
@@ -113,6 +117,7 @@ public:
 
 private:
     std::string resolvedSocketPath() const;
+    void maybeAutostartDaemon();
     void connectSocket();
     void disconnectSocket(bool reconnect);
     void scheduleReconnect();
@@ -145,6 +150,7 @@ private:
     bool connecting_ = false;
     bool connected_ = false;
     bool loggedDisconnect_ = false;
+    bool autostartAttempted_ = false;
     int reconnectAttempt_ = 0;
     std::unique_ptr<fcitx::EventSourceIO> ioEvent_;
     std::unique_ptr<fcitx::EventSourceTime> reconnectTimer_;
