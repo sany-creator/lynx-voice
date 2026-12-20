@@ -86,9 +86,12 @@
 ```text
 lynx-voice-ui [--mode pill|dashboard] [--state idle|listening|streaming|correcting|done|error] [--simulate-replay]
 ```
-- `--mode`: 默认 `dashboard`；`pill` 打开 `420×104` 悬浮胶囊视图。
+- `--mode`: 默认 `dashboard`；`pill` 打开 `340×104` 胶囊视图。
 - `--state`: 立即以确定性静态状态渲染（不启动后台定时线程），便于无头 Wayland 截图回归。
 - `--simulate-replay`: 启动时自动触发 `2.wav` 全链路时序回放。
 
-## 5. Wayland + niri True Overlay Roadmap
-当前 `crates/lynx-host` 的 Linux 后端尚未暴露无边框、真透明通道与 `zwlr_layer_shell_v1` 悬浮层能力，详见 [lynx-host-gaps.md](lynx-host-gaps.md)。
+## 5. 录音提示窗口
+
+透明录音提示通过 `HostCapabilities` 查询 `WindowPresentation::Overlay` 支持情况。支持时显式请求悬浮窗，另行关闭边框和键盘聚焦，使用 `OverlayAnchor` 设置位置。默认在屏幕底部向内偏移 8 个逻辑像素。设置界面和非透明预览保持普通窗口。
+
+Linux 的原生悬浮层需要 EGL 和 Wayland Layer Shell。缺少该能力时，应用选择带定位提示的普通窗口，实际位置、层级和隐藏行为受桌面环境限制。使用 `scripts/test-overlay-lifecycle.sh` 在隔离的 niri 会话中验证原生悬浮层。
