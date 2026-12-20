@@ -14,6 +14,14 @@
 
 ![Dashboard](docs/images/dashboard.png)
 
+## 架构方向
+
+采用「**跨平台核心内核 + 平台薄接入层**」分层，后续扩展 macOS / Windows / 移动端时保持内核不变：
+
+- **核心内核（跨平台 Rust）**：会话状态机、音频缓冲与端点控制、ASR 引擎抽象（本地 `x-asr` / 云端长连接池）以及统一 NDJSON 事件协议。
+- **UI 层（`lynx-rust`）**：复用同一套极简胶囊组件与状态驱动，仅由宿主 `lynx-host` 提供各平台的透明悬浮层能力。
+- **平台接入层（尽量薄）**：只负责平台专属的音频采集、快捷键触发与上屏提交（例如 Linux 侧的 PipeWire + `fcitx5-lynxvoice`；未来 macOS 的 CoreAudio + IMK/CGEvent、Windows 的 WASAPI + TSF/SendInput）。
+
 ## 仓库结构
 
 ```text
