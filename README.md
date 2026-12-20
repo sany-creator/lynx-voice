@@ -40,11 +40,12 @@ lynx-voice/
 │   └── lynx-voice-ui/                 # 基于 lynx-rust 的透明悬浮胶囊 + 设置面板
 ├── fcitx5-lynxvoice/                  # 极薄 C++20 fcitx5 Module 插件（无 Qt/DBus/ONNX）
 ├── scripts/
-│   ├── start.sh                       # 一键启动 daemon + 常驻隐藏胶囊 + fcitx5 -r
-│   ├── stop.sh                        # 停止 daemon 与胶囊
+│   ├── lynx-voice                     # 统一 CLI 入口（start / ensure / stop / restart / settings / status / logs）
+│   ├── start.sh                       # 启动后台服务（自动拉起并监管隐藏胶囊）
+│   ├── stop.sh                        # 停止后台服务与胶囊
+│   ├── test-overlay-lifecycle.sh      # 隔离 Wayland 气泡生命周期回归脚本
 │   └── run-in-isolated-wayland.sh     # 隔离空 mutter + niri 截图验收脚本
-├── bench/                             # 可复现的 ASR 延迟基准与报告
-└── docs/                              # 设计稿、端到端结果与隔离 Wayland 说明
+└── docs/                              # 设计稿与端到端结果说明
 ```
 
 ## 构建与测试
@@ -98,7 +99,7 @@ cargo run --release -p lynx-voice-ui -- --mode dashboard
 
 - **LynxEngine Linux SDK**：`lynx-voice-ui` 通过相对路径依赖 `../lynx-rust`，运行时自动向上查找 `.deps/lynx-sdk/current/linux/{liblynx.so,icudtl.dat}`（该目录已 `.gitignore`）。
 - **音频编码库**：内置豆包流式引擎运行时动态加载系统 `libopus.so.0`（可通过 `LYNX_VOICE_LIBOPUS_PATH` 或 `--libopus` 覆盖），无需 Python 或外部 `vinput` 脚本。
-- **性能与设计文档**：见 [bench/REPORT.md](bench/REPORT.md)、[docs/e2e-results.md](docs/e2e-results.md)、[docs/design.md](docs/design.md) 与 [docs/wayland-env.md](docs/wayland-env.md)。
+- **性能与设计文档**：见 [docs/e2e-results.md](docs/e2e-results.md)、[docs/design.md](docs/design.md) 与 [docs/design-system-v2.md](docs/design-system-v2.md)。
 
 ## License
 

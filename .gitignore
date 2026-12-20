@@ -3,5 +3,4 @@
 /.deps
 *.sock
 *.log
-/bench/bench_sherpa
 .DS_Store
