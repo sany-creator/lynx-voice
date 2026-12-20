@@ -8,6 +8,8 @@ use std::path::Path;
 
 /// Holds the single-instance lock until dropped when the Settings window exits.
 pub struct InstanceGuard {
+    #[cfg(windows)]
+    _file: std::fs::File,
     #[cfg(unix)]
     _listener: Option<std::os::unix::net::UnixListener>,
     #[cfg(all(unix, not(target_os = "linux")))]
@@ -23,10 +25,9 @@ impl Drop for InstanceGuard {
     }
 }
 
-#[cfg(unix)]
 fn service_lock_id(service_socket: &Path) -> u64 {
-    let normalized = std::fs::canonicalize(service_socket)
-        .unwrap_or_else(|_| service_socket.to_path_buf());
+    let normalized =
+        std::fs::canonicalize(service_socket).unwrap_or_else(|_| service_socket.to_path_buf());
     // Deterministic 64-bit FNV-1a hash of the service socket path.
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in normalized.as_os_str().as_encoded_bytes() {
@@ -111,7 +112,24 @@ pub fn try_acquire(service_socket: &Path) -> Option<InstanceGuard> {
         None
     }
 
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let path = std::env::temp_dir().join(format!(
+            "lynx-settings-{:x}.lock",
+            service_lock_id(service_socket)
+        ));
+        std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .share_mode(0)
+            .custom_flags(0x04000000)
+            .open(path)
+            .ok()
+            .map(|_file| InstanceGuard { _file })
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = service_socket;
         Some(InstanceGuard {})

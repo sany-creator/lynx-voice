@@ -5,8 +5,7 @@
 //! glowing boxes) while staying minimal and functional rather than copying any
 //! single OS's chrome.
 //!
-//! Every control reads and writes `~/.config/fcitx5/conf/lynxvoice.conf` directly
-//! and triggers DBus `ReloadAddonConfig("lynxvoice")` so changes apply live.
+//! Settings use the same configuration as the platform input service.
 
 use lynx_dioxus::prelude::*;
 

@@ -4,9 +4,13 @@
 //! lines (`state`, `audio_level`, `partial`, `final`, `error`, `status`), and
 //! posts updates back onto LynxEngine's TASM thread via [`LynxBridge`].
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::BufRead;
+#[cfg(unix)]
+use std::io::{BufReader, Write};
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
+#[cfg(unix)]
 use std::time::{Duration, Instant};
 
 use lynx_dioxus::prelude::*;
@@ -31,6 +35,7 @@ const EMA_RELEASE_NEW: f32 = 0.18;
 const DELTA_MOD: [f32; WAVE_BAR_COUNT] = [0.92, 1.02, 0.96, 1.08, 0.96, 1.02, 0.92];
 
 /// Minimum interval between audio-level UI updates (~60 Hz).
+#[cfg(unix)]
 const AUDIO_LEVEL_THROTTLE: Duration = Duration::from_millis(16);
 
 /// Stateful symmetric EMA filter producing smooth 7-bar acoustic levels (`0..=100`).
@@ -86,6 +91,14 @@ pub fn human_error_message(code: &str) -> &'static str {
         "cloud_timeout" => "网络识别超时",
         "opus_missing" | "opus_error" => "缺少音频编码库",
         "commit_failed" => "文字输入失败",
+        "input_selection" => "请取消文字选中",
+        "input_changed" => "输入位置已改变",
+        "input_missing" | "input_start" => "请点一下输入框",
+        "input_readonly" => "这里无法输入文字",
+        "input_busy" => "请先完成当前输入",
+        "input_timeout" => "输入框未响应",
+        "input_disconnected" => "输入连接已断开",
+        "input_update" => "实时文字更新失败",
         "daemon_disconnected" => "服务已断开",
         _ if c.starts_with("cloud_")
             || c.starts_with("identity_")
@@ -271,10 +284,7 @@ pub fn parse_event_line(line: &str) -> Option<DaemonEvent> {
                 .unwrap_or("error")
                 .to_owned();
             let message = v.get("message").and_then(Value::as_str).map(str::to_owned);
-            let fallback = v
-                .get("fallback")
-                .and_then(Value::as_str)
-                .map(str::to_owned);
+            let fallback = v.get("fallback").and_then(Value::as_str).map(str::to_owned);
             Some(DaemonEvent::Error {
                 code,
                 message,
@@ -307,6 +317,43 @@ pub fn parse_event_line(line: &str) -> Option<DaemonEvent> {
 }
 
 /// Spawns the IPC subscriber loop with short auto-reconnect backoff.
+#[cfg(windows)]
+pub fn start_ipc_listener(_: PathBuf, bridge: LynxBridge) {
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+            let Some(ev) = parse_event_line(&line) else {
+                continue;
+            };
+            let post = bridge.clone();
+            if bridge
+                .post_with_context(move |_ctx, handler| {
+                    handler.in_root_scope(move || {
+                        let (action, entered) = {
+                            let mut s = APP_STATE.write();
+                            let prev = s.voice_state;
+                            let action = s.apply_daemon_event(ev);
+                            (
+                                action,
+                                prev != VoiceState::Correcting
+                                    && s.voice_state == VoiceState::Correcting,
+                            )
+                        };
+                        handle_pill_action(action, post.clone());
+                        if entered {
+                            ensure_wave_ticker(post);
+                        }
+                    });
+                    Ok(())
+                })
+                .is_err()
+            {
+                break;
+            }
+        }
+        std::process::exit(0);
+    });
+}
+#[cfg(unix)]
 pub fn start_ipc_listener(socket_path: PathBuf, bridge: LynxBridge) {
     let _ = std::thread::Builder::new()
         .name("lynx-voice-ipc".to_owned())
@@ -360,11 +407,9 @@ pub fn start_ipc_listener(socket_path: PathBuf, bridge: LynxBridge) {
                                             DaemonEvent::AudioLevel { vad, .. } => {
                                                 let now = Instant::now();
                                                 let vad_changed = last_vad != Some(*vad);
-                                                let elapsed_ok = last_audio_post
-                                                    .is_none_or(|t| {
-                                                        now.duration_since(t)
-                                                            >= AUDIO_LEVEL_THROTTLE
-                                                    });
+                                                let elapsed_ok = last_audio_post.is_none_or(|t| {
+                                                    now.duration_since(t) >= AUDIO_LEVEL_THROTTLE
+                                                });
                                                 if !vad_changed && !elapsed_ok {
                                                     continue;
                                                 }
@@ -538,6 +583,8 @@ mod tests {
         assert_eq!(human_error_message("network_reset"), "网络连接失败");
         assert_eq!(human_error_message("opus_missing"), "缺少音频编码库");
         assert_eq!(human_error_message("opus_error"), "缺少音频编码库");
+        assert_eq!(human_error_message("input_selection"), "请取消文字选中");
+        assert_eq!(human_error_message("input_changed"), "输入位置已改变");
         assert_eq!(human_error_message("commit_failed"), "文字输入失败");
         assert_eq!(human_error_message("daemon_disconnected"), "服务已断开");
         assert_eq!(human_error_message("something_else"), "识别失败，请重试");

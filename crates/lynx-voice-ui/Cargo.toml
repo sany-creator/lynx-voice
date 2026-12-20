@@ -12,9 +12,13 @@ name = "lynx-voice-ui"
 path = "src/main.rs"
 
 [dependencies]
+voice-config = { path = "../voice-config" }
 lynx-dioxus = { path = "../../../lynx-rust/crates/lynx-dioxus" }
 lynx-host = { path = "../../../lynx-rust/crates/lynx-host" }
 serde_json = "1.0"
 
 [build-dependencies]
 lynx-css-build = { path = "../../../lynx-rust/crates/lynx-css-build" }
+
+[target.'cfg(windows)'.dependencies]
+arboard = { version = "3", default-features = false }

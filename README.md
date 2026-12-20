@@ -1,6 +1,8 @@
 # lynx-voice
 
-Linux 语音输入工具。按住 `F8` 说话，松开直接上屏，平时零打扰。
+Linux 和 Windows x64 语音输入工具。按住配置的快捷键说话，松开直接上屏，平时零打扰。
+
+Windows 使用 [TSF 语音文本服务](windows/README.md) 实现行内预编辑。安装、构建和测试请参阅 [Windows 说明](windows/README.md)。下面的 Fcitx5 操作适用于 Linux。
 
 ## 预览
 
@@ -22,11 +24,11 @@ lynx-voice status
 
 ## 架构方向
 
-采用「**跨平台核心内核 + 平台薄接入层**」分层，后续扩展 macOS / Windows / 移动端时保持内核不变：
+识别引擎和界面组件由各平台共享，平台适配负责音频采集、触发和文本提交。
 
 - **核心内核（跨平台 Rust）**：会话状态机、音频缓冲与端点控制、统一 `AsrEngine` 接口（当前内置纯 Rust 豆包流式引擎）以及统一 NDJSON 事件协议。
 - **UI 层（`lynx-rust`）**：复用同一套极简胶囊组件与状态驱动，仅由宿主 `lynx-host` 提供各平台的透明悬浮层能力。
-- **平台接入层（尽量薄）**：只负责平台专属的音频采集、快捷键触发与上屏提交（例如 Linux 侧的 PipeWire + `fcitx5-lynxvoice`；未来 macOS 的 CoreAudio + IMK/CGEvent、Windows 的 WASAPI + TSF/SendInput）。
+- **平台接入层** 使用 Linux 的 PipeWire 和 `fcitx5-lynxvoice`，或 Windows 的 WinMM 和 `tsf-lynxvoice`。Windows 在缺少文本服务端点时可通过 SendInput 一次性提交最终文字。
 
 ## 仓库结构
 

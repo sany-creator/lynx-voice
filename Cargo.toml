@@ -1,5 +1,6 @@
 [workspace]
 members = [
+  "crates/voice-config",
   "crates/voice-daemon",
   "crates/lynx-voice-ui",
 ]
