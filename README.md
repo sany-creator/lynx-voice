@@ -4,9 +4,7 @@ Linux 语音输入工具。按住 `F8` 说话，松开直接上屏，平时零�
 
 ## 预览
 
-| 说话中 | 异常提示 |
-| --- | --- |
-| ![Listening](docs/images/pill-listening.png) | ![Error](docs/images/pill-error.png) |
+![Listening](docs/images/pill-listening.png)
 
 ## 快速开始
 
