@@ -11,6 +11,29 @@ UI_BIN="${ROOT_DIR}/target/release/lynx-voice-ui"
 cmd="${1:-start}"
 shift || true
 
+read_trigger_key() {
+  local conf="${XDG_CONFIG_HOME:-${HOME}/.config}/fcitx5/conf/lynxvoice.conf"
+  local raw=""
+  if [[ -f "${conf}" ]]; then
+    raw="$(awk -F= '
+      /^\[/ { in_sec = ($0 == "[TriggerKey]"); next }
+      in_sec && $1 ~ /^[[:space:]]*0[[:space:]]*$/ { gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2); print $2; exit }
+    ' "${conf}")"
+  fi
+  case "${raw}" in
+    "" ) echo "F8" ;;
+    Control_R) echo "右 Ctrl" ;;
+    Control_L) echo "左 Ctrl" ;;
+    Alt_R) echo "右 Alt" ;;
+    Alt_L) echo "左 Alt" ;;
+    Super_R) echo "右 Super" ;;
+    Super_L) echo "左 Super" ;;
+    Shift_R) echo "右 Shift" ;;
+    Shift_L) echo "左 Shift" ;;
+    *) echo "${raw}" ;;
+  esac
+}
+
 case "${cmd}" in
   start|up)
     exec "${ROOT_DIR}/scripts/start.sh" "$@"
@@ -24,36 +47,42 @@ case "${cmd}" in
     exec "${ROOT_DIR}/scripts/start.sh" "$@"
     ;;
   status)
-    echo "Processes:"
-    pgrep -a -x 'voice-daemon|lynx-voice-ui' || echo "  (not running)"
-    if [[ -S "${SOCK}" && -x "${VC_BIN}" ]]; then
-      echo "Daemon:"
-      "${VC_BIN}" --socket "${SOCK}" status || true
+    if [[ "${1:-}" == "--raw" ]]; then
+      echo "Processes:"
+      pgrep -a -x 'voice-daemon|lynx-voice-ui' || echo "  (not running)"
+      if [[ -S "${SOCK}" && -x "${VC_BIN}" ]]; then
+        echo "Daemon:"
+        "${VC_BIN}" --socket "${SOCK}" status || true
+      else
+        echo "Daemon socket: ${SOCK} (missing)"
+      fi
+    elif pgrep -x voice-daemon >/dev/null 2>&1 && pgrep -x lynx-voice-ui >/dev/null 2>&1; then
+      echo "LynxVoice 运行中（快捷键：$(read_trigger_key)）"
     else
-      echo "Daemon socket: ${SOCK} (missing)"
+      echo "LynxVoice 未运行"
     fi
     ;;
-  dashboard|dash|ui)
-    exec "${UI_BIN}" --mode dashboard --ipc "${SOCK}" "$@"
+  settings|config|dashboard|dash|ui)
+    exec "${UI_BIN}" --mode settings --ipc "${SOCK}" "$@"
     ;;
   logs|log)
     tail -n 40 -f "${LOG_DIR}/daemon.log" "${LOG_DIR}/pill.log" "${LOG_DIR}/fcitx5.log"
     ;;
   -h|--help|help)
     cat <<'EOF'
-Usage: lynx-voice [command]
+用法：lynx-voice [命令]
 
-Commands:
-  start (default)  启动 voice-daemon、常驻隐藏胶囊并重载 fcitx5
-  stop             停止 voice-daemon 与胶囊
-  restart          重启 voice-daemon、胶囊并重载 fcitx5
-  status           查看进程状态与 daemon JSON 状态
-  dashboard        打开按需控制台 UI
-  logs             实时查看 daemon / pill / fcitx5 日志
+命令：
+  start (默认)  启动语音输入
+  stop          停止语音输入
+  restart       重启服务
+  status        查看运行状态（加 --raw 查看详细信息）
+  settings      打开设置面板（也可使用 dashboard）
+  logs          查看运行日志
 EOF
     ;;
   *)
-    echo "Unknown command: ${cmd} (run 'lynx-voice --help')" >&2
+    echo "未知命令：${cmd}（运行 lynx-voice --help 查看用法）" >&2
     exit 1
     ;;
 esac

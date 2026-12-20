@@ -1,18 +1,26 @@
 # lynx-voice
 
-面向 Linux（Wayland + `niri` + `fcitx5`）的低延迟语音输入工具，UI 基于 [`lynx-rust`](../lynx-rust) 构建（零 JS 运行时，原生 `zwlr_layer_shell_v1` 透明悬浮胶囊）。
+Linux 语音输入工具。按住 `F8` 说话，松开直接上屏，平时零打扰。
 
 ## 预览
 
-| 聆听中（7 柱 EMA 对称声波） | 错误提示（仅真出错时出现） |
+| 说话中 | 异常提示 |
 | --- | --- |
 | ![Listening](docs/images/pill-listening.png) | ![Error](docs/images/pill-error.png) |
 
-- 日常闲置：`Idle` 完全 `unmap` 隐藏，桌面零浮窗。
-- 说话 / 识别：始终保持同一颗 `168×40` 椭圆胶囊，**无 `"处理中"` / `"已输入"` 噪音闪烁**；实时文字通过 `fcitx5` `preedit` 直接出现在光标处，完成即 `commitString` 上屏并立即隐藏胶囊。
-- 控制台（按需打开，保留开发与基准数据）：
+## 快速开始
 
-![Dashboard](docs/images/dashboard.png)
+```bash
+# 安装 Fcitx5 插件
+./fcitx5-lynxvoice/install-user.sh
+
+# 启动 / 停止 / 状态
+lynx-voice
+lynx-voice stop
+lynx-voice status
+```
+
+在任意输入框**按住 `F8` 说话、松开上屏**（`Esc` 取消）。联网时自动使用云端流式识别，离线时自动回落本地识别。
 
 ## 架构方向
 
