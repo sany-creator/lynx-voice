@@ -11,7 +11,7 @@
 use lynx_dioxus::prelude::*;
 
 use crate::config::{
-    HOTKEY_PRESETS, RecognitionMode, TriggerMode, UserSettings, copy_to_clipboard, display_hotkey,
+    HOTKEY_PRESETS, TriggerMode, UserSettings, copy_to_clipboard, display_hotkey,
     load_settings, save_settings,
 };
 use crate::state::APP_STATE;
@@ -48,10 +48,7 @@ pub fn SettingsWindow() -> Element {
     };
 
     let save_error = error_msg.read().clone();
-    let rec_desc = match cur.recognition_mode {
-        RecognitionMode::Doubao => "联网识别，准确率更高",
-        RecognitionMode::Local => "本地识别，无需联网",
-    };
+    let rec_desc = "内置联网流式识别";
 
     rsx! {
         div {
@@ -364,53 +361,19 @@ pub fn SettingsWindow() -> Element {
                     }
 
                     div {
-                        height: "28px",
-                        padding_left: "2px",
-                        padding_right: "2px",
-                        padding_top: "2px",
-                        padding_bottom: "2px",
+                        height: "24px",
+                        padding_left: "10px",
+                        padding_right: "10px",
                         background_color: "{CONTROL_WELL_BG}",
-                        border_radius: "7px",
+                        border_radius: "6px",
                         display: "flex",
-                        flex_direction: "row",
                         align_items: "center",
+                        justify_content: "center",
                         flex_shrink: "0",
-
-                        for (idx, (mode, label)) in [
-                            (RecognitionMode::Doubao, "豆包"),
-                            (RecognitionMode::Local, "本地"),
-                        ].iter().copied().enumerate() {
-                            {
-                                let selected = cur.recognition_mode == mode;
-                                let bg = if selected { CONTROL_ACTIVE_BG } else { "transparent" };
-                                let bc = if selected { CONTROL_ACTIVE_BORDER } else { "transparent" };
-                                let fg = if selected { TEXT_PRIMARY } else { TEXT_SECONDARY };
-                                let mr = if idx == 0 { "2px" } else { "0px" };
-                                rsx! {
-                                    button {
-                                        key: "rm-{label}",
-                                        height: "24px",
-                                        margin_right: "{mr}",
-                                        padding_left: "10px",
-                                        padding_right: "10px",
-                                        background_color: "{bg}",
-                                        border_width: "1px",
-                                        border_style: "solid",
-                                        border_color: "{bc}",
-                                        border_radius: "5px",
-                                        display: "flex",
-                                        align_items: "center",
-                                        justify_content: "center",
-                                        onclick: move |_| apply_update(&move |s| s.recognition_mode = mode),
-                                        span {
-                                            font_size: "12px",
-                                            font_weight: if selected { "bold" } else { "normal" },
-                                            color: "{fg}",
-                                            "{label}"
-                                        }
-                                    }
-                                }
-                            }
+                        span {
+                            font_size: "12px",
+                            color: "{TEXT_SECONDARY}",
+                            "豆包"
                         }
                     }
                 }

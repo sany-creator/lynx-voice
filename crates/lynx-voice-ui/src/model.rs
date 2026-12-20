@@ -82,136 +82,8 @@ impl VoiceState {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum AsrEngine {
     #[default]
-    DoubaoLongConn,
-    LocalXAsr960,
-    Hybrid,
-}
-
-#[allow(dead_code)]
-impl AsrEngine {
-    pub const ALL: [Self; 3] = [Self::DoubaoLongConn, Self::LocalXAsr960, Self::Hybrid];
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::DoubaoLongConn => "Doubao 长连接",
-            Self::LocalXAsr960 => "本地 x-asr (960ms)",
-            Self::Hybrid => "混合模式",
-        }
-    }
-
-    pub const fn short_tag(self) -> &'static str {
-        match self {
-            Self::DoubaoLongConn => "Doubao",
-            Self::LocalXAsr960 => "x-asr",
-            Self::Hybrid => "混合",
-        }
-    }
-
-    pub const fn subtitle(self) -> &'static str {
-        match self {
-            Self::DoubaoLongConn => "云端保活 WebSocket · 语义标点最优",
-            Self::LocalXAsr960 => "离线 960ms Chunk · 零网络依赖",
-            Self::Hybrid => "本地首字抢跑 · 云端二遍精修回填",
-        }
-    }
-
-    pub const fn budget(self) -> LatencyBudget {
-        match self {
-            Self::DoubaoLongConn => LatencyBudget {
-                cold_label: "冷启动中位",
-                ttfp_label: "TTFP (VAD)",
-                jitter_label: "Pass-1 刷新",
-                tail_label: "Pass-2/3 尾",
-                cold_start_ms: 276,
-                ttfp_ms: 794,
-                jitter_ms: 79,
-                tail_ms: 361,
-                max_total_ms: 1600,
-                note: "n=13 实测：冷启含 Python 67ms + 网络 209ms；100% 触发二遍改写。",
-            },
-            Self::LocalXAsr960 => LatencyBudget {
-                cold_label: "常驻唤醒",
-                ttfp_label: "TTFP (VAD)",
-                jitter_label: "960ms 步进",
-                tail_label: "尾补零冲洗",
-                cold_start_ms: 2,
-                ttfp_ms: 1068,
-                jitter_ms: 31,
-                tail_ms: 73,
-                max_total_ms: 1600,
-                note: "2T RTF=0.035 (RSS 274MB)；冷加载 3.56s；须补 800ms 尾静音防截断。",
-            },
-            Self::Hybrid => LatencyBudget {
-                cold_label: "保活池目标",
-                ttfp_label: "TTFP 目标",
-                jitter_label: "Pass-1 预览",
-                tail_label: "Final 目标",
-                cold_start_ms: 5,
-                ttfp_ms: 550,
-                jitter_ms: 79,
-                tail_ms: 350,
-                max_total_ms: 1600,
-                note: "voice-daemon 架构目标：暖 WS + 预卷缓冲 + 本地 x-asr 离线兜底。",
-            },
-        }
-    }
-}
-
-#[allow(dead_code)]
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum CommitStrategy {
-    #[default]
-    Fcitx5Bridge,
-    ClipboardPaste,
-    Wtype,
-}
-
-#[allow(dead_code)]
-impl CommitStrategy {
-    pub const ALL: [Self; 3] = [Self::Fcitx5Bridge, Self::ClipboardPaste, Self::Wtype];
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Fcitx5Bridge => "Fcitx5 原生桥接",
-            Self::ClipboardPaste => "剪贴板 + 粘贴",
-            Self::Wtype => "wtype",
-        }
-    }
-
-    pub const fn subtitle(self) -> &'static str {
-        match self {
-            Self::Fcitx5Bridge => "fcitx5-lynxvoice · 按住 F8 · 光标处 Preedit",
-            Self::ClipboardPaste => "wl-copy + Ctrl+V · 兼容 Electron 与终端",
-            Self::Wtype => "Wayland 虚拟键盘 · 无剪贴板污染",
-        }
-    }
-}
-
-#[allow(dead_code)]
-#[derive(Clone, Copy, Debug)]
-pub struct LatencyBudget {
-    pub cold_label: &'static str,
-    pub ttfp_label: &'static str,
-    pub jitter_label: &'static str,
-    pub tail_label: &'static str,
-    pub cold_start_ms: u32,
-    pub ttfp_ms: u32,
-    pub jitter_ms: u32,
-    pub tail_ms: u32,
-    pub max_total_ms: u32,
-    pub note: &'static str,
-}
-
-#[allow(dead_code)]
-impl LatencyBudget {
-    pub const fn total_ms(self) -> u32 {
-        self.cold_start_ms + self.ttfp_ms + self.jitter_ms + self.tail_ms
-    }
-
-    pub fn bar_width_pct(self, value_ms: u32) -> u32 {
-        let denom = self.max_total_ms.max(1);
-        ((value_ms as u64 * 100) / denom as u64).clamp(4, 100) as u32
-    }
+    Doubao,
+    Mock,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -374,7 +246,6 @@ pub struct AppState {
     pub voice_state: VoiceState,
     pub engine: AsrEngine,
     pub engine_tag_override: Option<String>,
-    pub commit_strategy: CommitStrategy,
     pub committed_text: String,
     pub partial_text: String,
     pub badge_text: String,
@@ -413,9 +284,8 @@ impl AppState {
             transparent: false,
             soft_shadow: true,
             voice_state,
-            engine: AsrEngine::DoubaoLongConn,
+            engine: AsrEngine::Doubao,
             engine_tag_override: None,
-            commit_strategy: CommitStrategy::default(),
             committed_text: String::new(),
             partial_text: String::new(),
             badge_text: String::new(),
@@ -1231,15 +1101,5 @@ mod tests {
         assert_eq!(last.state, VoiceState::Done);
         assert_eq!(last.committed_text, DONE_TRANSCRIPT_2WAV);
         assert_eq!(last.tail_ms, Some(382));
-    }
-
-    #[test]
-    fn latency_budgets_sum_and_scale() {
-        for engine in AsrEngine::ALL {
-            let b = engine.budget();
-            assert!(b.total_ms() > 0);
-            assert!(b.total_ms() <= b.max_total_ms);
-            assert!(b.bar_width_pct(b.ttfp_ms) >= 4);
-        }
     }
 }

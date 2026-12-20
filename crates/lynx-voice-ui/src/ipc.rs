@@ -84,10 +84,16 @@ pub fn human_error_message(code: &str) -> &'static str {
     match c.as_str() {
         "pipewire_start_failed" | "audio_read_error" | "mic_silent_timeout" => "麦克风无响应",
         "cloud_timeout" => "网络识别超时",
+        "opus_missing" | "opus_error" => "缺少音频编码库",
         "commit_failed" => "文字输入失败",
         "daemon_disconnected" => "服务已断开",
-        _ if c.starts_with("ws_") || c.starts_with("network_") => "网络识别超时",
-        _ if c.starts_with("xasr_") || c.starts_with("model_") => "本地识别异常",
+        _ if c.starts_with("cloud_")
+            || c.starts_with("identity_")
+            || c.starts_with("ws_")
+            || c.starts_with("network_") =>
+        {
+            "网络连接失败"
+        }
         _ => "识别失败，请重试",
     }
 }
@@ -152,10 +158,9 @@ fn map_daemon_state(s: &str) -> VoiceState {
 
 pub fn map_engine_tag(raw: &str) -> (AsrEngine, &'static str) {
     match raw.trim().to_ascii_lowercase().as_str() {
-        "xasr" | "x-asr" | "local" => (AsrEngine::LocalXAsr960, "x-asr"),
-        "cloud" | "doubao" | "doubaoime" => (AsrEngine::DoubaoLongConn, "Doubao"),
-        "mock" => (AsrEngine::Hybrid, "Mock"),
-        _ => (AsrEngine::Hybrid, "混合"),
+        "cloud" | "doubao" | "doubaoime" => (AsrEngine::Doubao, "豆包"),
+        "mock" => (AsrEngine::Mock, "Mock"),
+        _ => (AsrEngine::Doubao, "豆包"),
     }
 }
 
@@ -455,14 +460,14 @@ mod tests {
         assert!(matches!(p, DaemonEvent::Partial { pass: 1, .. }));
 
         let f = parse_event_line(
-            r#"{"ev":"final","session_id":"u1","engine":"xasr","pass":2,"text":"完成。","metrics":{"cold_start_ms":1.2,"ttfp_ms":1050.5,"end_to_final_ms":31.4,"audio_dur_ms":4690.0},"ts_us":4000}"#,
+            r#"{"ev":"final","session_id":"u1","engine":"doubao","pass":2,"text":"完成。","metrics":{"cold_start_ms":1.2,"ttfp_ms":1050.5,"end_to_final_ms":31.4,"audio_dur_ms":4690.0},"ts_us":4000}"#,
         )
         .unwrap();
         assert_eq!(
             f,
             DaemonEvent::Final {
                 session_id: "u1".to_owned(),
-                engine: "xasr".to_owned(),
+                engine: "doubao".to_owned(),
                 pass: 2,
                 text: "完成。".to_owned(),
                 cold_start_ms: 1,
@@ -473,14 +478,11 @@ mod tests {
             }
         );
 
-        let e = parse_event_line(
-            r#"{"ev":"error","code":"cloud_timeout","fallback":"local_xasr","ts_us":5000}"#,
-        )
-        .unwrap();
+        let e = parse_event_line(r#"{"ev":"error","code":"cloud_timeout","ts_us":5000}"#).unwrap();
         assert!(matches!(e, DaemonEvent::Error { .. }));
 
         let h = parse_event_line(
-            r#"{"ev":"history","items":[{"session_id":"s2","text":"你好","engine":"cloud","ts_us":200},{"session_id":"s1","text":"   ","engine":"xasr","ts_us":100},{"session_id":"s0","text":"世界","engine":"xasr","ts_us":50}],"ts_us":6000}"#,
+            r#"{"ev":"history","items":[{"session_id":"s2","text":"你好","engine":"doubao","ts_us":200},{"session_id":"s1","text":"   ","engine":"doubao","ts_us":100},{"session_id":"s0","text":"世界","engine":"doubao","ts_us":50}],"ts_us":6000}"#,
         )
         .unwrap();
         assert_eq!(
@@ -529,10 +531,13 @@ mod tests {
         assert_eq!(human_error_message("audio_read_error"), "麦克风无响应");
         assert_eq!(human_error_message("mic_silent_timeout"), "麦克风无响应");
         assert_eq!(human_error_message("cloud_timeout"), "网络识别超时");
-        assert_eq!(human_error_message("ws_1006"), "网络识别超时");
-        assert_eq!(human_error_message("network_reset"), "网络识别超时");
-        assert_eq!(human_error_message("xasr_init_failed"), "本地识别异常");
-        assert_eq!(human_error_message("model_missing"), "本地识别异常");
+        assert_eq!(human_error_message("cloud_connect_failed"), "网络连接失败");
+        assert_eq!(human_error_message("cloud_read_failed"), "网络连接失败");
+        assert_eq!(human_error_message("identity_error"), "网络连接失败");
+        assert_eq!(human_error_message("ws_1006"), "网络连接失败");
+        assert_eq!(human_error_message("network_reset"), "网络连接失败");
+        assert_eq!(human_error_message("opus_missing"), "缺少音频编码库");
+        assert_eq!(human_error_message("opus_error"), "缺少音频编码库");
         assert_eq!(human_error_message("commit_failed"), "文字输入失败");
         assert_eq!(human_error_message("daemon_disconnected"), "服务已断开");
         assert_eq!(human_error_message("something_else"), "识别失败，请重试");

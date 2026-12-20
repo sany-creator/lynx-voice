@@ -31,27 +31,22 @@ impl TriggerMode {
     }
 }
 
-/// User-facing recognition engine (`doubao` vs local `xasr`).
+/// User-facing recognition engine (currently built-in `doubao`).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum RecognitionMode {
     #[default]
     Doubao,
-    Local,
 }
 
 impl RecognitionMode {
     pub const fn as_ini(self) -> &'static str {
         match self {
             Self::Doubao => "doubao",
-            Self::Local => "xasr",
         }
     }
 
-    pub fn from_ini(raw: &str) -> Self {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "xasr" | "x-asr" | "local" | "offline" => Self::Local,
-            _ => Self::Doubao,
-        }
+    pub fn from_ini(_raw: &str) -> Self {
+        Self::Doubao
     }
 }
 
@@ -260,7 +255,7 @@ mod tests {
         let orig = UserSettings {
             trigger_key: "Control_R".to_owned(),
             trigger_mode: TriggerMode::Toggle,
-            recognition_mode: RecognitionMode::Local,
+            recognition_mode: RecognitionMode::Doubao,
             show_live_text: false,
             socket_path: "/run/user/1000/custom.sock".to_owned(),
         };
@@ -278,10 +273,12 @@ mod tests {
         assert_eq!(parsed.recognition_mode, RecognitionMode::Doubao);
         assert!(parsed.show_live_text);
 
-        // Legacy `Engine=auto` gracefully maps to `Doubao` without writing `auto` back.
-        let legacy = UserSettings::parse_ini("Engine=auto\n");
-        assert_eq!(legacy.recognition_mode, RecognitionMode::Doubao);
-        assert!(legacy.to_ini().contains("Engine=doubao"));
+        // Legacy `Engine=auto` / `Engine=xasr` gracefully map to `Doubao`.
+        for raw in ["Engine=auto\n", "Engine=xasr\n"] {
+            let legacy = UserSettings::parse_ini(raw);
+            assert_eq!(legacy.recognition_mode, RecognitionMode::Doubao);
+            assert!(legacy.to_ini().contains("Engine=doubao"));
+        }
     }
 
     #[test]
