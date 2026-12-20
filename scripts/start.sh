@@ -33,7 +33,7 @@ nohup "${UI_BIN}" --mode pill --transparent --anchor bottom --ipc "${SOCK}" \
   >"${LOG_DIR}/pill.log" 2>&1 </dev/null &
 
 if [[ -f "${HOME}/.local/lib/fcitx5/fcitx5-lynxvoice.so" ]]; then
-  env FCITX_ADDON_DIRS="/usr/lib/fcitx5:${HOME}/.local/lib/fcitx5" \
+  nohup env FCITX_ADDON_DIRS="/usr/lib/fcitx5:${HOME}/.local/lib/fcitx5" \
     fcitx5 -r >"${LOG_DIR}/fcitx5.log" 2>&1 </dev/null &
 fi
 

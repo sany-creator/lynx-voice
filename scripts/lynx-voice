@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SELF="$(readlink -f -- "${BASH_SOURCE[0]}")"
+ROOT_DIR="$(cd -- "$(dirname -- "${SELF}")/.." && pwd -P)"
+SOCK="${XDG_RUNTIME_DIR:-/tmp}/lynx-voice.sock"
+LOG_DIR="${XDG_RUNTIME_DIR:-/tmp}/lynx-voice-logs"
+VC_BIN="${ROOT_DIR}/target/release/voice-cli"
+UI_BIN="${ROOT_DIR}/target/release/lynx-voice-ui"
+
+cmd="${1:-start}"
+shift || true
+
+case "${cmd}" in
+  start|up)
+    exec "${ROOT_DIR}/scripts/start.sh" "$@"
+    ;;
+  stop|down)
+    exec "${ROOT_DIR}/scripts/stop.sh" "$@"
+    ;;
+  restart)
+    "${ROOT_DIR}/scripts/stop.sh"
+    sleep 0.2
+    exec "${ROOT_DIR}/scripts/start.sh" "$@"
+    ;;
+  status)
+    echo "Processes:"
+    pgrep -a -x 'voice-daemon|lynx-voice-ui' || echo "  (not running)"
+    if [[ -S "${SOCK}" && -x "${VC_BIN}" ]]; then
+      echo "Daemon:"
+      "${VC_BIN}" --socket "${SOCK}" status || true
+    else
+      echo "Daemon socket: ${SOCK} (missing)"
+    fi
+    ;;
+  dashboard|dash|ui)
+    exec "${UI_BIN}" --mode dashboard --ipc "${SOCK}" "$@"
+    ;;
+  logs|log)
+    tail -n 40 -f "${LOG_DIR}/daemon.log" "${LOG_DIR}/pill.log" "${LOG_DIR}/fcitx5.log"
+    ;;
+  -h|--help|help)
+    cat <<'EOF'
+Usage: lynx-voice [command]
+
+Commands:
+  start (default)  启动 voice-daemon、常驻隐藏胶囊并重载 fcitx5
+  stop             停止 voice-daemon 与胶囊
+  restart          重启 voice-daemon、胶囊并重载 fcitx5
+  status           查看进程状态与 daemon JSON 状态
+  dashboard        打开按需控制台 UI
+  logs             实时查看 daemon / pill / fcitx5 日志
+EOF
+    ;;
+  *)
+    echo "Unknown command: ${cmd} (run 'lynx-voice --help')" >&2
+    exit 1
+    ;;
+esac
