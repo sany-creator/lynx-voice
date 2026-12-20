@@ -4,7 +4,7 @@ Linux 语音输入工具。按住 `F8` 说话，松开直接上屏，平时零�
 
 ## 预览
 
-![Listening](docs/images/pill-listening.png)
+<img src="docs/images/pill-listening.png" alt="LynxVoice listening pill" width="380" />
 
 ## 快速开始
 
