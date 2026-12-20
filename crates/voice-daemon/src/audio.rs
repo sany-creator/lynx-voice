@@ -9,7 +9,7 @@ use std::process::{Child, ChildStdout, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// Target audio sample rate expected by `x-asr-960ms` and `silero_vad`.
+/// Target audio sample rate expected by ASR engines.
 pub const AUDIO_SAMPLE_RATE: u32 = 16_000;
 
 /// Poll timeout for live PipeWire reads so session control/watchdogs wake promptly.

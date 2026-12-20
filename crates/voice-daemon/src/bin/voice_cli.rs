@@ -16,12 +16,12 @@ USAGE:
     voice-cli [--socket <path>] <COMMAND> [OPTIONS]
 
 COMMANDS:
-    start [--session-id <id>] [--engine mock|xasr|auto] [--mode ptt|vad] [--no-twopass]
+    start [--session-id <id>] [--engine doubao|mock] [--mode ptt|vad] [--no-twopass]
     stop [--session-id <id>]
     cancel [--session-id <id>]
     status
-    replay <wav> [--pace <f64>] [--engine mock|xasr|auto] [--chunk-ms <n>]
-                 [--lead-ms <n>] [--trail-ms <n>] [--tail-pad-ms <n>]
+    replay <wav> [--pace <f64>] [--engine doubao|mock] [--chunk-ms <n>]
+                 [--lead-ms <n>] [--trail-ms <n>]
                  [--session-id <id>] [--no-twopass] [--text <mock_text>]
     watch
     shutdown"
@@ -139,7 +139,6 @@ fn run() -> Result<(), String> {
             let mut chunk_ms = 20u32;
             let mut lead_silence_ms = 0u32;
             let mut trail_silence_ms = 0u32;
-            let mut tail_pad_ms = 800u32;
             let mut engine = None;
             let mut allow_twopass = true;
             let mut mock_text = None;
@@ -171,12 +170,6 @@ fn run() -> Result<(), String> {
                         trail_silence_ms =
                             v.parse().map_err(|_| format!("invalid --trail-ms: {v}"))?;
                     }
-                    "--tail-pad-ms" => {
-                        let v = args.next().ok_or("missing value for --tail-pad-ms")?;
-                        tail_pad_ms = v
-                            .parse()
-                            .map_err(|_| format!("invalid --tail-pad-ms: {v}"))?;
-                    }
                     "--engine" => {
                         let v = args.next().ok_or("missing value for --engine")?;
                         engine = Some(v);
@@ -200,7 +193,6 @@ fn run() -> Result<(), String> {
                 chunk_ms,
                 lead_silence_ms,
                 trail_silence_ms,
-                tail_pad_ms,
                 engine,
                 allow_twopass,
                 mock_text,

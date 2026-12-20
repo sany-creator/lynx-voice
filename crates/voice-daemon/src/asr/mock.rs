@@ -70,6 +70,19 @@ impl AsrEngine for MockEngine {
         "mock"
     }
 
+    fn display_name(&self) -> &'static str {
+        "Mock"
+    }
+
+    fn capabilities(&self) -> super::EngineCapabilities {
+        super::EngineCapabilities {
+            streaming_partials: true,
+            twopass: true,
+            hotwords: false,
+            offline: true,
+        }
+    }
+
     fn warmup(&mut self) -> Result<Duration, AsrError> {
         let t0 = Instant::now();
         self.warmed = true;
@@ -174,7 +187,6 @@ impl AsrEngine for MockEngine {
                 } else {
                     0.0
                 }),
-                tail_pad_ms: None,
             },
         })
     }

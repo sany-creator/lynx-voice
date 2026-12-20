@@ -77,10 +77,6 @@ fn default_chunk_ms() -> u32 {
     20
 }
 
-fn default_tail_pad_ms() -> u32 {
-    800
-}
-
 /// Client → Daemon NDJSON command.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "lowercase")]
@@ -116,8 +112,6 @@ pub enum Command {
         lead_silence_ms: u32,
         #[serde(default)]
         trail_silence_ms: u32,
-        #[serde(default = "default_tail_pad_ms")]
-        tail_pad_ms: u32,
         #[serde(default)]
         engine: Option<String>,
         #[serde(default = "default_true")]
@@ -148,8 +142,6 @@ pub struct FinalMetrics {
     pub audio_dur_ms: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rtf: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tail_pad_ms: Option<u32>,
 }
 
 /// Daemon → Client NDJSON event.
@@ -202,7 +194,6 @@ pub enum Event {
         #[serde(default)]
         available_engines: Vec<String>,
         commit_mode: CommitMode,
-        resident_xasr: bool,
         uptime_ms: u64,
         sessions_completed: u64,
         ts_us: u64,
@@ -323,8 +314,7 @@ mod tests {
             chunk_ms: 20,
             lead_silence_ms: 100,
             trail_silence_ms: 200,
-            tail_pad_ms: 800,
-            engine: Some("xasr".into()),
+            engine: Some("doubao".into()),
             allow_twopass: true,
             mock_text: None,
         };
@@ -347,7 +337,7 @@ mod tests {
     fn event_serialization_matches_spec() {
         let ev = Event::final_result(
             "u1".into(),
-            "xasr",
+            "doubao",
             1,
             "昨天是 Monday".into(),
             FinalMetrics {
@@ -356,13 +346,12 @@ mod tests {
                 end_to_final_ms: 31.4,
                 audio_dur_ms: 4690.0,
                 rtf: Some(0.035),
-                tail_pad_ms: Some(800),
             },
         );
         let json: serde_json::Value = serde_json::from_str(ev.to_ndjson_line().trim()).unwrap();
         assert_eq!(json["ev"], "final");
         assert_eq!(json["session_id"], "u1");
-        assert_eq!(json["engine"], "xasr");
+        assert_eq!(json["engine"], "doubao");
         assert_eq!(json["pass"], 1);
         assert_eq!(json["metrics"]["cold_start_ms"], 1.2);
         assert_eq!(json["metrics"]["ttfp_ms"], 1050.5);

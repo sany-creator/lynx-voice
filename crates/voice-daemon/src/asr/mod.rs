@@ -1,31 +1,58 @@
-//! Streaming ASR engine trait and shared types.
+//! Streaming ASR engine contract, capability metadata, and registry.
+//!
+//! New backends (cloud streaming APIs, local models, or test doubles) only need
+//! to implement [`AsrEngine`] and register themselves into [`EngineRegistry`].
 
-pub mod cloud_pool;
 pub mod doubao;
 pub mod mock;
-pub mod xasr;
 
 use crate::protocol::FinalMetrics;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fmt;
 use std::time::Duration;
 
-/// Default trailing zero-silence padding for `x-asr-960ms` before `InputFinished()`.
+/// Default PCM sample rate (mono `i16` LE) expected across engines.
+pub const DEFAULT_SAMPLE_RATE: u32 = 16_000;
+
+/// Static capability flags advertised by an [`AsrEngine`].
 ///
-/// Measured in `asr-bench/REPORT.md` §2.3: calling `SherpaOnnxOnlineStreamInputFinished()`
-/// with 0ms trailing silence truncates 1–4 trailing words on 3/4 WAVs; 800ms (12,800 samples)
-/// recovers all 4 WAVs (including `写上去` on `3.wav` and `是星期三` on `0.wav`) at ~30ms cost.
-pub const DEFAULT_XASR_TAIL_PAD_MS: u32 = 800;
-pub const DEFAULT_XASR_TAIL_PAD_SAMPLES: usize = 12_800;
+/// The daemon, CLI, and UI can inspect these flags instead of branching on
+/// engine-specific names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct EngineCapabilities {
+    /// Emits incremental [`PartialUpdate`] hypotheses while audio streams in.
+    pub streaming_partials: bool,
+    /// Supports multi-pass contextual rewrite (e.g. pass-1 interim + pass-2 final).
+    pub twopass: bool,
+    /// Honors [`SessionOptions::hotwords`] natively during recognition.
+    pub hotwords: bool,
+    /// Runs locally without requiring network connectivity.
+    pub offline: bool,
+}
+
+/// Public summary of a registered engine for discovery / status responses.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EngineInfo {
+    pub id: String,
+    pub display_name: String,
+    pub available: bool,
+    pub resident: bool,
+    pub capabilities: EngineCapabilities,
+}
 
 /// Per-session options passed to [`AsrEngine::start_session`].
 #[derive(Debug, Clone)]
 pub struct SessionOptions {
+    /// Whether the engine may apply multi-pass contextual rewrite.
     pub allow_twopass: bool,
+    /// Input PCM sample rate in Hz (mono `i16`).
     pub sample_rate: u32,
-    /// Trailing silence pad appended on `finish()` for local streaming zipformer models.
-    pub tail_pad_ms: u32,
-    /// Optional custom final transcript override used by [`mock::MockEngine`].
+    /// Optional BCP-47 language hint (e.g. `"zh-CN"`); `None` lets the engine auto-detect.
+    pub language: Option<String>,
+    /// Optional user vocabulary / hotwords for engines advertising [`EngineCapabilities::hotwords`].
+    pub hotwords: Vec<String>,
+    /// Optional deterministic transcript override for replay/test engines (e.g. [`mock::MockEngine`]).
     pub mock_text: Option<String>,
 }
 
@@ -33,8 +60,9 @@ impl Default for SessionOptions {
     fn default() -> Self {
         Self {
             allow_twopass: true,
-            sample_rate: 16_000,
-            tail_pad_ms: DEFAULT_XASR_TAIL_PAD_MS,
+            sample_rate: DEFAULT_SAMPLE_RATE,
+            language: None,
+            hotwords: Vec::new(),
             mock_text: None,
         }
     }
@@ -64,7 +92,7 @@ pub struct FinalResult {
     pub metrics: FinalMetrics,
 }
 
-/// Error returned by ASR engines.
+/// Structured error returned by ASR engines.
 #[derive(Debug, Clone)]
 pub struct AsrError {
     pub code: &'static str,
@@ -90,28 +118,45 @@ impl std::error::Error for AsrError {}
 
 /// Unified streaming ASR engine interface.
 ///
-/// Local models, cloud streaming providers, and test mocks all implement this
-/// single trait and register themselves into [`EngineRegistry`].
+/// Implementations are owned by the daemon's single ASR worker thread and drive
+/// a strict per-session lifecycle:
+///
+/// 1. Optional [`AsrEngine::warmup`] at daemon startup (pre-load models / cache identity).
+/// 2. [`AsrEngine::start_session`] — must return promptly so UI feedback is immediate;
+///    networked engines should establish connections asynchronously and buffer early PCM.
+/// 3. Zero or more [`AsrEngine::push_pcm`] calls with mono `i16` samples.
+/// 4. Either [`AsrEngine::finish`] (flush trailing audio and return final transcript)
+///    or [`AsrEngine::cancel`] (abort immediately without finalizing).
 pub trait AsrEngine: Send {
-    /// Canonical engine identifier (e.g. `"doubao"`, `"xasr"`, `"mock"`).
+    /// Canonical engine identifier (lowercase ASCII, e.g. `"doubao"`, `"mock"`).
     fn name(&self) -> &'static str;
 
-    /// Optional aliases accepted when looking up this engine (e.g. `["cloud"]`).
+    /// Human-readable display label (e.g. `"豆包"`).
+    fn display_name(&self) -> &'static str {
+        self.name()
+    }
+
+    /// Optional aliases accepted when resolving this engine (e.g. `["cloud"]`).
     fn aliases(&self) -> &'static [&'static str] {
         &[]
     }
 
-    /// Whether the engine's backing model/binary/provider is currently available.
+    /// Capabilities supported by this engine.
+    fn capabilities(&self) -> EngineCapabilities {
+        EngineCapabilities::default()
+    }
+
+    /// Whether the engine's backing runtime/library/config is currently available.
     fn is_available(&self) -> bool {
         true
     }
 
-    /// Whether heavyweight resources (e.g. local model weights) are resident in memory.
+    /// Whether heavyweight resources (e.g. models or warm sessions) are resident in memory.
     fn is_resident(&self) -> bool {
         false
     }
 
-    /// Pre-load models or establish warm state so subsequent sessions start fast.
+    /// Prepare reusable resources so the first utterance starts quickly.
     fn warmup(&mut self) -> Result<Duration, AsrError>;
 
     /// Begin a new utterance session.
@@ -121,10 +166,10 @@ pub trait AsrEngine: Send {
         opts: &SessionOptions,
     ) -> Result<SessionStartInfo, AsrError>;
 
-    /// Push mono `i16` PCM samples (16kHz) and return any new streaming partials.
+    /// Push mono `i16` PCM samples and return any new streaming partials.
     fn push_pcm(&mut self, samples: &[i16]) -> Result<Vec<PartialUpdate>, AsrError>;
 
-    /// Flush end-of-utterance audio (including tail pad where required) and finalize.
+    /// Flush end-of-utterance audio and return the finalized transcript.
     fn finish(&mut self) -> Result<FinalResult, AsrError>;
 
     /// Abort the active session immediately without finalizing.
@@ -149,16 +194,27 @@ impl EngineRegistry {
     }
 
     /// Register an engine by its canonical [`AsrEngine::name`] and [`AsrEngine::aliases`].
+    ///
+    /// Re-registering an existing canonical name replaces its slot in place instead
+    /// of leaving stale entries in `slots` / `canonical_ids`.
     pub fn register(&mut self, engine: Box<dyn AsrEngine>) -> &mut Self {
         let canonical = engine.name();
-        let idx = self.slots.len();
+        let canonical_key = canonical.trim().to_ascii_lowercase();
         let aliases = engine.aliases();
-        self.slots.push(Some(engine));
-        self.canonical_ids.push(canonical);
-        self.lookup
-            .insert(canonical.trim().to_ascii_lowercase(), idx);
+        let idx = if let Some(&existing) = self.lookup.get(&canonical_key) {
+            self.slots[existing] = Some(engine);
+            self.canonical_ids[existing] = canonical;
+            existing
+        } else {
+            let idx = self.slots.len();
+            self.slots.push(Some(engine));
+            self.canonical_ids.push(canonical);
+            idx
+        };
+        self.lookup.insert(canonical_key, idx);
         for alias in aliases {
-            self.lookup.insert(alias.trim().to_ascii_lowercase(), idx);
+            let key = alias.trim().to_ascii_lowercase();
+            self.lookup.insert(key, idx);
         }
         self
     }
@@ -178,6 +234,23 @@ impl EngineRegistry {
         self.canonical_ids
             .iter()
             .map(|id| (*id).to_owned())
+            .collect()
+    }
+
+    /// Snapshot metadata for all currently idle registered engines.
+    pub fn infos(&self) -> Vec<EngineInfo> {
+        self.slots
+            .iter()
+            .filter_map(|slot| {
+                let eng = slot.as_deref()?;
+                Some(EngineInfo {
+                    id: eng.name().to_owned(),
+                    display_name: eng.display_name().to_owned(),
+                    available: eng.is_available(),
+                    resident: eng.is_resident(),
+                    capabilities: eng.capabilities(),
+                })
+            })
             .collect()
     }
 
@@ -228,6 +301,11 @@ mod tests {
         assert_eq!(reg.ids(), vec!["mock"]);
         assert_eq!(reg.resolve_name("MOCK"), Some("mock"));
         assert_eq!(reg.resolve_name("auto"), None);
+
+        let infos = reg.infos();
+        assert_eq!(infos.len(), 1);
+        assert_eq!(infos[0].id, "mock");
+        assert!(infos[0].capabilities.offline);
 
         let mut eng = reg.take("mock").expect("mock registered");
         assert!(reg.take("mock").is_none());

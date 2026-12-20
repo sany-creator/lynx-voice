@@ -16,14 +16,12 @@ USAGE:
 
 OPTIONS:
     --socket <path>        Unix domain socket path (default: $XDG_RUNTIME_DIR/lynx-voice.sock)
-    --engine <id>          Default registered engine (e.g. doubao | xasr | mock; default: doubao)
-    --cloud-provider <p>   External stdio JSON cloud ASR provider path
-    --cloud-timeout-ms <n> Cloud session_started timeout (default: 2500)
+    --engine <id>          Default registered engine (e.g. doubao | mock; default: doubao)
+    --doubao-endpoint <u>  Override built-in Doubao WebSocket endpoint URL
+    --doubao-identity <p>  Override device identity cache path
+    --libopus <path>       Explicit path to system libopus.so.0
+    --cloud-timeout-ms <n> WebSocket connect timeout (default: 4000)
     --commit <mode>        Commit router: dry-run | wl-copy | wtype (default: dry-run)
-    --model-dir <path>     Path to x-asr-960ms sherpa-onnx model directory
-    --sherpa-lib <path>    Path to libsherpa-onnx-c-api.so
-    --threads <n>          ONNX Runtime thread count for x-asr (default: 2)
-    --tail-pad-ms <ms>     Zero-silence tail pad appended before InputFinished() (default: 800)
     --no-warmup            Skip pre-warming default ASR engine at startup
     -h, --help             Show this help message"
     );
@@ -47,9 +45,17 @@ fn parse_args() -> Result<Option<DaemonConfig>, String> {
                 let val = args.next().ok_or("missing value for --engine")?;
                 cfg.default_engine = val;
             }
-            "--cloud-provider" => {
-                let val = args.next().ok_or("missing value for --cloud-provider")?;
-                cfg.doubao.provider_path = PathBuf::from(val);
+            "--doubao-endpoint" => {
+                let val = args.next().ok_or("missing value for --doubao-endpoint")?;
+                cfg.doubao.endpoint = val;
+            }
+            "--doubao-identity" => {
+                let val = args.next().ok_or("missing value for --doubao-identity")?;
+                cfg.doubao.identity_path = PathBuf::from(val);
+            }
+            "--libopus" => {
+                let val = args.next().ok_or("missing value for --libopus")?;
+                cfg.doubao.libopus_path = Some(val);
             }
             "--cloud-timeout-ms" => {
                 let val = args.next().ok_or("missing value for --cloud-timeout-ms")?;
@@ -62,27 +68,6 @@ fn parse_args() -> Result<Option<DaemonConfig>, String> {
             "--commit" => {
                 let val = args.next().ok_or("missing value for --commit")?;
                 cfg.commit_mode = CommitMode::from_str(&val)?;
-            }
-            "--model-dir" => {
-                let val = args.next().ok_or("missing value for --model-dir")?;
-                cfg.xasr.model_dir = PathBuf::from(val);
-            }
-            "--sherpa-lib" => {
-                let val = args.next().ok_or("missing value for --sherpa-lib")?;
-                cfg.xasr.sherpa_lib = PathBuf::from(val);
-            }
-            "--threads" => {
-                let val = args.next().ok_or("missing value for --threads")?;
-                cfg.xasr.num_threads = val
-                    .parse::<i32>()
-                    .map_err(|_| format!("invalid --threads value: {val}"))?
-                    .max(1);
-            }
-            "--tail-pad-ms" => {
-                let val = args.next().ok_or("missing value for --tail-pad-ms")?;
-                cfg.xasr.tail_pad_ms = val
-                    .parse::<u32>()
-                    .map_err(|_| format!("invalid --tail-pad-ms value: {val}"))?;
             }
             "--no-warmup" => {
                 cfg.warmup_on_start = false;

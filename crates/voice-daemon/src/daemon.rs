@@ -2,7 +2,6 @@
 
 use crate::asr::doubao::{DoubaoConfig, DoubaoEngine};
 use crate::asr::mock::MockEngine;
-use crate::asr::xasr::{XasrConfig, XasrEngine};
 use crate::asr::{EngineRegistry, SessionOptions};
 use crate::audio::{
     is_energy_speech, rms_normalized, AudioSource, PipeWireSource, WavData, WavSource,
@@ -96,7 +95,6 @@ pub struct DaemonConfig {
     pub socket_path: PathBuf,
     pub default_engine: String,
     pub commit_mode: CommitMode,
-    pub xasr: XasrConfig,
     pub doubao: DoubaoConfig,
     pub warmup_on_start: bool,
     pub preroll_on_start_ms: u32,
@@ -108,7 +106,6 @@ impl Default for DaemonConfig {
             socket_path: default_socket_path(),
             default_engine: DEFAULT_ENGINE_ID.to_owned(),
             commit_mode: CommitMode::DryRun,
-            xasr: XasrConfig::default(),
             doubao: DoubaoConfig::default(),
             warmup_on_start: true,
             preroll_on_start_ms: 300,
@@ -136,7 +133,6 @@ struct SharedState {
     default_engine: String,
     available_engines: Vec<String>,
     commit_mode: CommitMode,
-    resident_xasr: bool,
     sessions_completed: u64,
     history: VecDeque<HistoryItem>,
 }
@@ -149,7 +145,6 @@ impl SharedState {
             engine: self.default_engine.clone(),
             available_engines: self.available_engines.clone(),
             commit_mode: self.commit_mode,
-            resident_xasr: self.resident_xasr,
             uptime_ms: self.started_at.elapsed().as_millis() as u64,
             sessions_completed: self.sessions_completed,
             ts_us: monotonic_ts_us(),
@@ -328,7 +323,6 @@ enum WorkerJob {
         chunk_ms: u32,
         lead_silence_ms: u32,
         trail_silence_ms: u32,
-        tail_pad_ms: u32,
         engine: String,
         allow_twopass: bool,
         mock_text: Option<String>,
@@ -339,7 +333,6 @@ enum WorkerJob {
 fn build_default_registry(cfg: &DaemonConfig) -> EngineRegistry {
     let mut registry = EngineRegistry::new();
     registry.register(Box::new(DoubaoEngine::new(cfg.doubao.clone())));
-    registry.register(Box::new(XasrEngine::new(cfg.xasr.clone())));
     registry.register(Box::new(MockEngine::new()));
     registry
 }
@@ -384,7 +377,6 @@ impl DaemonWorker {
                 SessionState::Idle | SessionState::Done | SessionState::Error => None,
                 SessionState::Recording | SessionState::Correcting => session_id.clone(),
             };
-            s.resident_xasr = self.registry.is_resident("xasr");
         }
         self.broadcaster.broadcast(&Event::state(state, session_id));
     }
@@ -414,9 +406,6 @@ impl DaemonWorker {
                     "[daemon] warmed engine={eng_name} in {:.1}ms",
                     elapsed.as_secs_f64() * 1000.0
                 );
-                if let Ok(mut s) = self.shared.lock() {
-                    s.resident_xasr = self.registry.is_resident("xasr");
-                }
             }
             Err(err) => {
                 eprintln!("[daemon] engine={eng_name} warmup failed: {err}");
@@ -491,11 +480,6 @@ impl DaemonWorker {
             }
         };
         let eng_name = engine.name();
-        if eng_name == "xasr" {
-            if let Ok(mut s) = self.shared.lock() {
-                s.resident_xasr = engine.is_resident();
-            }
-        }
         eprintln!(
             "[session:{session_id}] start engine={} cold_start={:.2}ms resident={}",
             start_info.engine, start_info.cold_start_ms, start_info.reused_resident
@@ -764,7 +748,8 @@ impl DaemonWorker {
                     let opts = SessionOptions {
                         allow_twopass,
                         sample_rate: AUDIO_SAMPLE_RATE,
-                        tail_pad_ms: self.cfg.xasr.tail_pad_ms,
+                        language: None,
+                        hotwords: Vec::new(),
                         mock_text: None,
                     };
                     self.run_session_with_source(
@@ -785,7 +770,6 @@ impl DaemonWorker {
                     chunk_ms,
                     lead_silence_ms,
                     trail_silence_ms,
-                    tail_pad_ms,
                     engine,
                     allow_twopass,
                     mock_text,
@@ -810,7 +794,8 @@ impl DaemonWorker {
                     let opts = SessionOptions {
                         allow_twopass,
                         sample_rate: wav_data.sample_rate,
-                        tail_pad_ms,
+                        language: None,
+                        hotwords: Vec::new(),
                         mock_text,
                     };
                     self.run_session_with_source(
@@ -870,12 +855,10 @@ pub fn run_daemon(cfg: DaemonConfig) -> io::Result<()> {
     listener.set_nonblocking(true)?;
 
     eprintln!(
-        "[daemon] listening on {} (engine={}, commit={}, threads={}, tail_pad={}ms)",
+        "[daemon] listening on {} (engine={}, commit={})",
         cfg.socket_path.display(),
         cfg.default_engine,
         cfg.commit_mode,
-        cfg.xasr.num_threads,
-        cfg.xasr.tail_pad_ms
     );
 
     let shared = Arc::new(Mutex::new(SharedState {
@@ -886,7 +869,6 @@ pub fn run_daemon(cfg: DaemonConfig) -> io::Result<()> {
         default_engine: cfg.default_engine.clone(),
         available_engines: Vec::new(),
         commit_mode: cfg.commit_mode,
-        resident_xasr: false,
         sessions_completed: 0,
         history: VecDeque::new(),
     }));
@@ -1030,7 +1012,6 @@ fn handle_client(
                 chunk_ms,
                 lead_silence_ms,
                 trail_silence_ms,
-                tail_pad_ms,
                 engine,
                 allow_twopass,
                 mock_text,
@@ -1049,7 +1030,6 @@ fn handle_client(
                         chunk_ms,
                         lead_silence_ms,
                         trail_silence_ms,
-                        tail_pad_ms,
                         engine: engine.unwrap_or_else(|| default_engine.clone()),
                         allow_twopass,
                         mock_text,
@@ -1139,7 +1119,6 @@ mod tests {
             default_engine: cfg.default_engine.clone(),
             available_engines: Vec::new(),
             commit_mode: cfg.commit_mode,
-            resident_xasr: false,
             sessions_completed: 0,
             history: VecDeque::new(),
         }));
@@ -1174,7 +1153,6 @@ mod tests {
             default_engine: "mock".to_owned(),
             available_engines: Vec::new(),
             commit_mode: CommitMode::DryRun,
-            resident_xasr: false,
             sessions_completed: 0,
             history: VecDeque::new(),
         }));
@@ -1383,7 +1361,6 @@ mod tests {
             default_engine: "doubao".to_owned(),
             available_engines: Vec::new(),
             commit_mode: CommitMode::DryRun,
-            resident_xasr: false,
             sessions_completed: 0,
             history: VecDeque::new(),
         };
