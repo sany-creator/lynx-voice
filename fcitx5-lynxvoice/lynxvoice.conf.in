@@ -1,0 +1,9 @@
+[Addon]
+Name=LynxVoice
+Comment=Streaming voice input via voice-daemon NDJSON socket
+Category=Module
+Version=@PROJECT_VERSION@
+Library=fcitx5-lynxvoice
+Type=SharedLibrary
+OnDemand=False
+Configurable=True

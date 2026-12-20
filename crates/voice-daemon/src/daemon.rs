@@ -1,0 +1,1336 @@
+//! Multi-client Unix domain socket daemon (`std::os::unix::net` + threads, zero async bloat).
+
+use crate::asr::cloud_pool::{CloudPool, WarmPoolConfig};
+use crate::asr::mock::MockEngine;
+use crate::asr::xasr::{XasrConfig, XasrEngine};
+use crate::asr::{AsrEngine, SessionOptions};
+use crate::audio::{
+    is_energy_speech, rms_normalized, AudioSource, PipeWireSource, WavData, WavSource,
+    AUDIO_SAMPLE_RATE,
+};
+use crate::commit::CommitRouter;
+use crate::protocol::{
+    monotonic_ts_us, Command, CommitMode, EngineKind, Event, SessionState,
+};
+use crate::ring_buffer::PreRollBuffer;
+use std::io::{self, BufRead, BufReader, Write};
+use std::os::unix::fs::FileTypeExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+const CTL_RUN: u8 = 0;
+const CTL_STOP: u8 = 1;
+const CTL_CANCEL: u8 = 2;
+
+/// Minimum live utterance duration (180ms @ 16kHz = 2,880 samples) before stop commits.
+const MIN_UTTERANCE_SAMPLES: usize = (AUDIO_SAMPLE_RATE as usize * 180) / 1000;
+/// Hard safety cap for a single utterance (60 seconds).
+const MAX_UTTERANCE_MS: u64 = 60_000;
+/// Cancel live session if zero PCM bytes arrive within 3 seconds.
+const DEAD_MIC_TIMEOUT_MS: u64 = 3_000;
+
+#[derive(Debug, Clone, Copy)]
+struct SessionPolicy {
+    is_live: bool,
+    min_utterance_samples: usize,
+    max_utterance_duration: Duration,
+    dead_mic_timeout: Duration,
+}
+
+impl SessionPolicy {
+    fn live() -> Self {
+        Self {
+            is_live: true,
+            min_utterance_samples: MIN_UTTERANCE_SAMPLES,
+            max_utterance_duration: Duration::from_millis(MAX_UTTERANCE_MS),
+            dead_mic_timeout: Duration::from_millis(DEAD_MIC_TIMEOUT_MS),
+        }
+    }
+
+    fn replay() -> Self {
+        Self {
+            is_live: false,
+            min_utterance_samples: 0,
+            max_utterance_duration: Duration::from_millis(MAX_UTTERANCE_MS),
+            dead_mic_timeout: Duration::MAX,
+        }
+    }
+}
+
+/// Global shutdown flag toggled by `SIGINT`/`SIGTERM` or IPC `shutdown`.
+static SIGNAL_SHUTDOWN: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn handle_termination_signal(_sig: std::ffi::c_int) {
+    SIGNAL_SHUTDOWN.store(true, Ordering::SeqCst);
+}
+
+#[cfg(unix)]
+fn install_signal_handlers() {
+    const SIGINT: std::ffi::c_int = 2;
+    const SIGTERM: std::ffi::c_int = 15;
+    extern "C" {
+        fn signal(
+            sig: std::ffi::c_int,
+            handler: extern "C" fn(std::ffi::c_int),
+        ) -> usize;
+    }
+    unsafe {
+        signal(SIGINT, handle_termination_signal);
+        signal(SIGTERM, handle_termination_signal);
+    }
+}
+
+/// Runtime configuration for [`Daemon`].
+#[derive(Debug, Clone)]
+pub struct DaemonConfig {
+    pub socket_path: PathBuf,
+    pub default_engine: EngineKind,
+    pub commit_mode: CommitMode,
+    pub xasr: XasrConfig,
+    pub warmup_on_start: bool,
+    pub preroll_on_start_ms: u32,
+}
+
+impl Default for DaemonConfig {
+    fn default() -> Self {
+        Self {
+            socket_path: default_socket_path(),
+            default_engine: EngineKind::Auto,
+            commit_mode: CommitMode::DryRun,
+            xasr: XasrConfig::default(),
+            warmup_on_start: true,
+            preroll_on_start_ms: 300,
+        }
+    }
+}
+
+/// Compute the default Unix domain socket path (`$XDG_RUNTIME_DIR/lynx-voice.sock`).
+pub fn default_socket_path() -> PathBuf {
+    if let Ok(dir) = std::env::var("XDG_RUNTIME_DIR") {
+        if !dir.is_empty() {
+            return PathBuf::from(dir).join("lynx-voice.sock");
+        }
+    }
+    PathBuf::from("/tmp/lynx-voice.sock")
+}
+
+struct SharedState {
+    started_at: Instant,
+    state: SessionState,
+    active_session_id: Option<String>,
+    active_ctl: Option<(String, Arc<AtomicU8>)>,
+    default_engine: EngineKind,
+    commit_mode: CommitMode,
+    resident_xasr: bool,
+    cloud_pool_state: String,
+    sessions_completed: u64,
+}
+
+impl SharedState {
+    fn status_event(&self) -> Event {
+        Event::Status {
+            state: self.state,
+            active_session_id: self.active_session_id.clone(),
+            engine: self.default_engine,
+            commit_mode: self.commit_mode,
+            resident_xasr: self.resident_xasr,
+            cloud_pool_state: self.cloud_pool_state.clone(),
+            uptime_ms: self.started_at.elapsed().as_millis() as u64,
+            sessions_completed: self.sessions_completed,
+            ts_us: monotonic_ts_us(),
+        }
+    }
+}
+
+fn try_begin_session(
+    shared: &Mutex<SharedState>,
+    kind: &str,
+    session_id: Option<String>,
+    next_session_seq: &AtomicU64,
+) -> Option<(String, Arc<AtomicU8>)> {
+    let mut s = shared.lock().ok()?;
+    if let Some((active_id, _)) = &s.active_ctl {
+        eprintln!("[daemon] ignoring {kind} while session {active_id} is active");
+        return None;
+    }
+    if matches!(s.state, SessionState::Recording | SessionState::Correcting) {
+        let active_id = s.active_session_id.as_deref().unwrap_or("unknown");
+        eprintln!("[daemon] ignoring {kind} while session {active_id} is active");
+        return None;
+    }
+    let sid = session_id.unwrap_or_else(|| {
+        let n = next_session_seq.fetch_add(1, Ordering::Relaxed);
+        format!("s{n}")
+    });
+    let ctl = Arc::new(AtomicU8::new(CTL_RUN));
+    s.active_ctl = Some((sid.clone(), Arc::clone(&ctl)));
+    s.active_session_id = Some(sid.clone());
+    Some((sid, ctl))
+}
+
+fn signal_active_ctl(
+    shared: &Mutex<SharedState>,
+    target_session_id: Option<&str>,
+    signal: u8,
+) -> bool {
+    let Ok(s) = shared.lock() else {
+        return false;
+    };
+    let Some((active_id, ctl)) = &s.active_ctl else {
+        return false;
+    };
+    if let Some(target) = target_session_id {
+        if active_id != target {
+            return false;
+        }
+    }
+    ctl.fetch_max(signal, Ordering::Release);
+    true
+}
+
+fn clear_active_ctl(shared: &Mutex<SharedState>, session_id: &str) {
+    if let Ok(mut s) = shared.lock() {
+        if s.active_ctl
+            .as_ref()
+            .is_some_and(|(active_id, _)| active_id == session_id)
+        {
+            s.active_ctl = None;
+        }
+        if s.active_session_id.as_deref() == Some(session_id) {
+            s.active_session_id = None;
+        }
+    }
+}
+
+#[derive(Clone)]
+struct ClientSink {
+    id: u64,
+    tx: mpsc::SyncSender<String>,
+}
+
+impl ClientSink {
+    fn spawn(id: u64, mut stream: UnixStream) -> Self {
+        // Bounded queue per client so a slow/stalled watcher can NEVER block
+        // the live audio capture / ASR worker thread or other clients.
+        let (tx, rx) = mpsc::sync_channel::<String>(4096);
+        thread::Builder::new()
+            .name(format!("voice-writer-{id}"))
+            .spawn(move || {
+                while let Ok(line) = rx.recv() {
+                    if stream.write_all(line.as_bytes()).is_err() || stream.flush().is_err() {
+                        break;
+                    }
+                }
+            })
+            .ok();
+        Self { id, tx }
+    }
+
+    /// Non-blocking send for broadcast events.
+    ///
+    /// Returns `false` only if the client disconnected. For `Full` queues on
+    /// high-rate telemetry (e.g. `audio_level`), drops the event rather than
+    /// stalling the ASR worker.
+    fn try_send_event(&self, line: &str, droppable: bool) -> bool {
+        match self.tx.try_send(line.to_string()) {
+            Ok(()) => true,
+            Err(mpsc::TrySendError::Full(_)) if droppable => true,
+            Err(mpsc::TrySendError::Full(_)) => {
+                // Client is severely backed up even for lifecycle events; keep worker unblocked.
+                false
+            }
+            Err(mpsc::TrySendError::Disconnected(_)) => false,
+        }
+    }
+
+    fn send_direct(&self, line: &str) -> bool {
+        self.tx.send(line.to_string()).is_ok()
+    }
+}
+
+#[derive(Clone, Default)]
+struct Broadcaster {
+    clients: Arc<Mutex<Vec<ClientSink>>>,
+}
+
+impl Broadcaster {
+    fn add(&self, sink: ClientSink) {
+        if let Ok(mut guard) = self.clients.lock() {
+            guard.push(sink);
+        }
+    }
+
+    fn remove(&self, id: u64) {
+        if let Ok(mut guard) = self.clients.lock() {
+            guard.retain(|c| c.id != id);
+        }
+    }
+
+    fn broadcast(&self, event: &Event) {
+        let line = event.to_ndjson_line();
+        let droppable = matches!(event, Event::AudioLevel { .. });
+        if let Ok(mut guard) = self.clients.lock() {
+            guard.retain(|c| c.try_send_event(&line, droppable));
+        }
+    }
+}
+
+enum WorkerJob {
+    StartLive {
+        session_id: String,
+        ctl: Arc<AtomicU8>,
+        engine: EngineKind,
+        allow_twopass: bool,
+    },
+    Replay {
+        session_id: String,
+        ctl: Arc<AtomicU8>,
+        wav: String,
+        pace: f64,
+        chunk_ms: u32,
+        lead_silence_ms: u32,
+        trail_silence_ms: u32,
+        tail_pad_ms: u32,
+        engine: EngineKind,
+        allow_twopass: bool,
+        mock_text: Option<String>,
+    },
+    Shutdown,
+}
+
+struct DaemonWorker {
+    cfg: DaemonConfig,
+    shared: Arc<Mutex<SharedState>>,
+    broadcaster: Broadcaster,
+    xasr: XasrEngine,
+    mock: MockEngine,
+    cloud_pool: CloudPool,
+    preroll: PreRollBuffer,
+    commit: CommitRouter,
+}
+
+impl DaemonWorker {
+    fn new(
+        cfg: DaemonConfig,
+        shared: Arc<Mutex<SharedState>>,
+        broadcaster: Broadcaster,
+    ) -> Self {
+        let xasr = XasrEngine::new(cfg.xasr.clone());
+        let commit = CommitRouter::new(cfg.commit_mode);
+        let cloud_pool = CloudPool::new(WarmPoolConfig::default());
+        Self {
+            cfg,
+            shared,
+            broadcaster,
+            xasr,
+            mock: MockEngine::new(),
+            cloud_pool,
+            preroll: PreRollBuffer::new_2s(),
+            commit,
+        }
+    }
+
+    fn set_state(&self, state: SessionState, session_id: Option<String>) {
+        if let Ok(mut s) = self.shared.lock() {
+            s.state = state;
+            s.active_session_id = match state {
+                SessionState::Idle | SessionState::Done | SessionState::Error => None,
+                SessionState::Recording | SessionState::Correcting => session_id.clone(),
+            };
+            s.resident_xasr = self.xasr.is_resident();
+            s.cloud_pool_state = self.cloud_pool.state().as_str().to_string();
+        }
+        self.broadcaster.broadcast(&Event::state(state, session_id));
+    }
+
+    fn bump_completed(&self) {
+        if let Ok(mut s) = self.shared.lock() {
+            s.sessions_completed = s.sessions_completed.saturating_add(1);
+        }
+    }
+
+    fn warmup_if_configured(&mut self) {
+        if !self.cfg.warmup_on_start {
+            return;
+        }
+        match self.cfg.default_engine {
+            EngineKind::Mock => {
+                let _ = self.mock.warmup();
+            }
+            EngineKind::Xasr | EngineKind::Auto | EngineKind::Cloud => {
+                match self.xasr.warmup() {
+                    Ok(elapsed) => {
+                        eprintln!(
+                            "[daemon] pre-warmed resident xasr in {:.1}ms",
+                            elapsed.as_secs_f64() * 1000.0
+                        );
+                        if let Ok(mut s) = self.shared.lock() {
+                            s.resident_xasr = true;
+                        }
+                    }
+                    Err(err) => {
+                        eprintln!("[daemon] xasr warmup skipped/failed: {err}");
+                        if self.cfg.default_engine == EngineKind::Xasr {
+                            self.broadcaster.broadcast(&Event::error(
+                                None,
+                                err.code,
+                                Some(err.message),
+                                None,
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Resolve requested [`EngineKind`] into a concrete runnable engine.
+    fn resolve_engine(&mut self, requested: EngineKind, session_id: &str) -> EngineKind {
+        match requested {
+            EngineKind::Mock => EngineKind::Mock,
+            EngineKind::Xasr => EngineKind::Xasr,
+            EngineKind::Auto | EngineKind::Cloud => {
+                match self.cloud_pool.acquire_session(Instant::now()) {
+                    Ok(_reused) => {
+                        // Future cloud transport hook; fall back cleanly for now.
+                        self.cloud_pool.release_session(false, Instant::now());
+                        self.broadcaster.broadcast(&Event::error(
+                            Some(session_id.to_string()),
+                            "cloud_unavailable",
+                            Some("cloud transport not attached; falling back to local xasr".into()),
+                            Some("xasr".into()),
+                        ));
+                        EngineKind::Xasr
+                    }
+                    Err(reason) => {
+                        if requested == EngineKind::Cloud {
+                            self.broadcaster.broadcast(&Event::error(
+                                Some(session_id.to_string()),
+                                reason,
+                                Some("cloud pool unavailable; falling back to local xasr".into()),
+                                Some("xasr".into()),
+                            ));
+                        }
+                        EngineKind::Xasr
+                    }
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_session_with_source<S: AudioSource>(
+        &mut self,
+        session_id: String,
+        ctl: Arc<AtomicU8>,
+        requested_engine: EngineKind,
+        opts: SessionOptions,
+        chunk_ms: u32,
+        policy: SessionPolicy,
+        mut source: S,
+    ) {
+        // NEVER overwrite ctl back to CTL_RUN; honor early Stop/Cancel immediately.
+        let initial_ctl = ctl.load(Ordering::Acquire);
+        if initial_ctl != CTL_RUN {
+            let reason = if initial_ctl == CTL_CANCEL {
+                "user_cancel_before_start"
+            } else if policy.min_utterance_samples > 0 {
+                "too_short"
+            } else {
+                "early_stop"
+            };
+            eprintln!("[session:{session_id}] cancel reason={reason} dur_ms=0");
+            self.preroll.clear();
+            clear_active_ctl(&self.shared, &session_id);
+            self.set_state(SessionState::Idle, None);
+            return;
+        }
+
+        let engine_kind = self.resolve_engine(requested_engine, &session_id);
+        let start_info = match match engine_kind {
+            EngineKind::Mock => self.mock.start_session(&session_id, &opts),
+            _ => self.xasr.start_session(&session_id, &opts),
+        } {
+            Ok(info) => info,
+            Err(err) => {
+                self.broadcaster.broadcast(&Event::error(
+                    Some(session_id.clone()),
+                    err.code,
+                    Some(err.message),
+                    None,
+                ));
+                self.set_state(SessionState::Error, Some(session_id.clone()));
+                clear_active_ctl(&self.shared, &session_id);
+                self.set_state(SessionState::Idle, None);
+                return;
+            }
+        };
+        if let Ok(mut s) = self.shared.lock() {
+            s.resident_xasr = self.xasr.is_resident();
+            s.cloud_pool_state = self.cloud_pool.state().as_str().to_string();
+        }
+        eprintln!(
+            "[session:{session_id}] start engine={} cold_start={:.2}ms resident={}",
+            start_info.engine, start_info.cold_start_ms, start_info.reused_resident
+        );
+
+        self.set_state(SessionState::Recording, Some(session_id.clone()));
+
+        let sample_rate = source.sample_rate().max(1);
+        let chunk_samples =
+            ((sample_rate as usize * chunk_ms.max(10) as usize) / 1000).max(160);
+        let mut chunk_buf = vec![0i16; chunk_samples];
+
+        // Extract any recent pre-roll samples if already armed.
+        if self.cfg.preroll_on_start_ms > 0 && !self.preroll.is_empty() {
+            let max_pre = (AUDIO_SAMPLE_RATE as usize * self.cfg.preroll_on_start_ms as usize)
+                / 1000;
+            let mut pre = Vec::new();
+            let n = self.preroll.extract_last(&mut pre, max_pre);
+            if n > 0 {
+                let engine: &mut dyn AsrEngine = match engine_kind {
+                    EngineKind::Mock => &mut self.mock,
+                    _ => &mut self.xasr,
+                };
+                if let Ok(updates) = engine.push_pcm(&pre) {
+                    let eng_name = engine.name();
+                    for u in updates {
+                        self.broadcaster.broadcast(&Event::partial(
+                            session_id.clone(),
+                            eng_name,
+                            u.pass,
+                            u.text,
+                        ));
+                    }
+                }
+            }
+        }
+        self.preroll.clear();
+
+        let session_started = Instant::now();
+        let mut total_samples: usize = 0;
+        let mut cancel_reason: Option<&'static str> = None;
+        let mut stop_reason: &'static str = "eof";
+        let audio_dur_ms = |samples: usize| -> f64 {
+            samples as f64 * 1000.0 / sample_rate as f64
+        };
+
+        loop {
+            match ctl.load(Ordering::Acquire) {
+                CTL_CANCEL => {
+                    cancel_reason = Some("user_cancel");
+                    break;
+                }
+                CTL_STOP => {
+                    stop_reason = "user_stop";
+                    break;
+                }
+                _ => {}
+            }
+
+            let elapsed = session_started.elapsed();
+            if policy.is_live && total_samples == 0 && elapsed >= policy.dead_mic_timeout {
+                self.broadcaster.broadcast(&Event::error(
+                    Some(session_id.clone()),
+                    "mic_silent_timeout",
+                    Some(format!(
+                        "no PCM audio received within {}ms",
+                        policy.dead_mic_timeout.as_millis()
+                    )),
+                    None,
+                ));
+                cancel_reason = Some("mic_silent_timeout");
+                break;
+            }
+
+            let captured_ms = audio_dur_ms(total_samples);
+            if elapsed >= policy.max_utterance_duration
+                || (policy.is_live
+                    && captured_ms >= policy.max_utterance_duration.as_millis() as f64)
+            {
+                stop_reason = "max_duration";
+                break;
+            }
+
+            let n = match source.read_chunk(&mut chunk_buf) {
+                Ok(0) => {
+                    stop_reason = "eof";
+                    break;
+                }
+                Ok(n) => n,
+                Err(err) if err.kind() == io::ErrorKind::TimedOut => {
+                    continue;
+                }
+                Err(err) => {
+                    self.broadcaster.broadcast(&Event::error(
+                        Some(session_id.clone()),
+                        "audio_read_error",
+                        Some(err.to_string()),
+                        None,
+                    ));
+                    cancel_reason = Some("audio_read_error");
+                    break;
+                }
+            };
+
+            total_samples += n;
+            let slice = &chunk_buf[..n];
+            self.preroll.push_slice(slice);
+
+            let rms = rms_normalized(slice);
+            let vad = is_energy_speech(rms);
+            self.broadcaster
+                .broadcast(&Event::audio_level(Some(session_id.clone()), rms, vad));
+
+            let push_res = match engine_kind {
+                EngineKind::Mock => self.mock.push_pcm(slice).map(|u| ("mock", u)),
+                _ => self.xasr.push_pcm(slice).map(|u| ("xasr", u)),
+            };
+            match push_res {
+                Ok((eng_name, updates)) => {
+                    for u in updates {
+                        self.broadcaster.broadcast(&Event::partial(
+                            session_id.clone(),
+                            eng_name,
+                            u.pass,
+                            u.text,
+                        ));
+                    }
+                }
+                Err(err) => {
+                    self.broadcaster.broadcast(&Event::error(
+                        Some(session_id.clone()),
+                        err.code,
+                        Some(err.message),
+                        None,
+                    ));
+                    cancel_reason = Some("engine_push_failed");
+                    break;
+                }
+            }
+        }
+
+        if cancel_reason.is_none()
+            && policy.is_live
+            && stop_reason == "user_stop"
+            && total_samples < policy.min_utterance_samples
+        {
+            cancel_reason = Some("too_short");
+        }
+
+        let dur_ms = audio_dur_ms(total_samples);
+        if let Some(reason) = cancel_reason {
+            eprintln!("[session:{session_id}] cancel reason={reason} dur_ms={dur_ms:.0}");
+            match engine_kind {
+                EngineKind::Mock => self.mock.cancel(),
+                _ => self.xasr.cancel(),
+            }
+            self.preroll.clear();
+            clear_active_ctl(&self.shared, &session_id);
+            self.set_state(SessionState::Idle, None);
+            return;
+        }
+
+        eprintln!("[session:{session_id}] stop reason={stop_reason} dur_ms={dur_ms:.0}");
+        self.set_state(SessionState::Correcting, Some(session_id.clone()));
+
+        let finish_res = match engine_kind {
+            EngineKind::Mock => self.mock.finish(),
+            _ => self.xasr.finish(),
+        };
+        match finish_res {
+            Ok(fin) => {
+                if let Err(err) = self.commit.commit(&session_id, &fin.text) {
+                    self.broadcaster.broadcast(&Event::error(
+                        Some(session_id.clone()),
+                        "commit_failed",
+                        Some(err.to_string()),
+                        None,
+                    ));
+                }
+                self.bump_completed();
+                self.broadcaster.broadcast(&Event::final_result(
+                    session_id.clone(),
+                    fin.engine,
+                    fin.pass,
+                    fin.text,
+                    fin.metrics,
+                ));
+                self.set_state(SessionState::Done, Some(session_id.clone()));
+            }
+            Err(err) => {
+                self.broadcaster.broadcast(&Event::error(
+                    Some(session_id.clone()),
+                    err.code,
+                    Some(err.message),
+                    None,
+                ));
+                self.set_state(SessionState::Error, Some(session_id.clone()));
+            }
+        }
+
+        // Clear session pre-roll and active token before emitting Idle.
+        self.preroll.clear();
+        clear_active_ctl(&self.shared, &session_id);
+        self.set_state(SessionState::Idle, None);
+    }
+
+    fn run_loop(mut self, rx: mpsc::Receiver<WorkerJob>) {
+        self.warmup_if_configured();
+
+        while let Ok(job) = rx.recv() {
+            match job {
+                WorkerJob::StartLive {
+                    session_id,
+                    ctl,
+                    engine,
+                    allow_twopass,
+                } => {
+                    let ctl_state = ctl.load(Ordering::Acquire);
+                    if ctl_state != CTL_RUN {
+                        let reason = if ctl_state == CTL_CANCEL {
+                            "user_cancel_before_start"
+                        } else {
+                            "too_short"
+                        };
+                        eprintln!("[session:{session_id}] cancel reason={reason} dur_ms=0");
+                        clear_active_ctl(&self.shared, &session_id);
+                        self.set_state(SessionState::Idle, None);
+                        continue;
+                    }
+
+                    let source = match PipeWireSource::start() {
+                        Ok(src) => src,
+                        Err(err) => {
+                            self.broadcaster.broadcast(&Event::error(
+                                Some(session_id.clone()),
+                                "pipewire_start_failed",
+                                Some(err.to_string()),
+                                None,
+                            ));
+                            self.set_state(SessionState::Error, Some(session_id.clone()));
+                            clear_active_ctl(&self.shared, &session_id);
+                            self.set_state(SessionState::Idle, None);
+                            continue;
+                        }
+                    };
+
+                    let ctl_state = ctl.load(Ordering::Acquire);
+                    if ctl_state != CTL_RUN {
+                        drop(source);
+                        let reason = if ctl_state == CTL_CANCEL {
+                            "user_cancel_after_spawn"
+                        } else {
+                            "too_short"
+                        };
+                        eprintln!("[session:{session_id}] cancel reason={reason} dur_ms=0");
+                        clear_active_ctl(&self.shared, &session_id);
+                        self.set_state(SessionState::Idle, None);
+                        continue;
+                    }
+
+                    let opts = SessionOptions {
+                        allow_twopass,
+                        sample_rate: AUDIO_SAMPLE_RATE,
+                        tail_pad_ms: self.cfg.xasr.tail_pad_ms,
+                        mock_text: None,
+                    };
+                    self.run_session_with_source(
+                        session_id,
+                        ctl,
+                        engine,
+                        opts,
+                        20,
+                        SessionPolicy::live(),
+                        source,
+                    );
+                }
+                WorkerJob::Replay {
+                    session_id,
+                    ctl,
+                    wav,
+                    pace,
+                    chunk_ms,
+                    lead_silence_ms,
+                    trail_silence_ms,
+                    tail_pad_ms,
+                    engine,
+                    allow_twopass,
+                    mock_text,
+                } => {
+                    let wav_data = match WavData::load_pcm16_mono_16k(&wav) {
+                        Ok(w) => w,
+                        Err(err) => {
+                            self.broadcaster.broadcast(&Event::error(
+                                Some(session_id.clone()),
+                                "wav_load_failed",
+                                Some(format!("{wav}: {err}")),
+                                None,
+                            ));
+                            self.set_state(SessionState::Error, Some(session_id.clone()));
+                            clear_active_ctl(&self.shared, &session_id);
+                            self.set_state(SessionState::Idle, None);
+                            continue;
+                        }
+                    };
+                    let source =
+                        WavSource::new(&wav_data, pace, lead_silence_ms, trail_silence_ms);
+                    let opts = SessionOptions {
+                        allow_twopass,
+                        sample_rate: wav_data.sample_rate,
+                        tail_pad_ms,
+                        mock_text,
+                    };
+                    self.run_session_with_source(
+                        session_id,
+                        ctl,
+                        engine,
+                        opts,
+                        chunk_ms,
+                        SessionPolicy::replay(),
+                        source,
+                    );
+                }
+                WorkerJob::Shutdown => {
+                    eprintln!("[daemon] worker shutting down");
+                    break;
+                }
+            }
+        }
+    }
+}
+
+fn prepare_socket_path(path: &Path) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    if path.exists() {
+        let meta = std::fs::symlink_metadata(path)?;
+        if meta.file_type().is_socket() {
+            // Only remove stale sockets; refuse to stomp on a live listener.
+            if UnixStream::connect(path).is_ok() {
+                return Err(io::Error::new(
+                    io::ErrorKind::AddrInUse,
+                    format!("another voice-daemon is already listening on {}", path.display()),
+                ));
+            }
+            std::fs::remove_file(path)?;
+        } else {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!("refusing to overwrite non-socket path {}", path.display()),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Run the Unix domain socket daemon until `shutdown` command or `SIGINT`/`SIGTERM`.
+pub fn run_daemon(cfg: DaemonConfig) -> io::Result<()> {
+    SIGNAL_SHUTDOWN.store(false, Ordering::SeqCst);
+    #[cfg(unix)]
+    install_signal_handlers();
+
+    prepare_socket_path(&cfg.socket_path)?;
+    let listener = UnixListener::bind(&cfg.socket_path)?;
+    listener.set_nonblocking(true)?;
+
+    eprintln!(
+        "[daemon] listening on {} (engine={}, commit={}, threads={}, tail_pad={}ms)",
+        cfg.socket_path.display(),
+        cfg.default_engine,
+        cfg.commit_mode,
+        cfg.xasr.num_threads,
+        cfg.xasr.tail_pad_ms
+    );
+
+    let shared = Arc::new(Mutex::new(SharedState {
+        started_at: Instant::now(),
+        state: SessionState::Idle,
+        active_session_id: None,
+        active_ctl: None,
+        default_engine: cfg.default_engine,
+        commit_mode: cfg.commit_mode,
+        resident_xasr: false,
+        cloud_pool_state: "disconnected".to_string(),
+        sessions_completed: 0,
+    }));
+    let broadcaster = Broadcaster::default();
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let next_client_id = Arc::new(AtomicU64::new(1));
+    let next_session_seq = Arc::new(AtomicU64::new(1));
+
+    let (job_tx, job_rx) = mpsc::channel::<WorkerJob>();
+    let worker = DaemonWorker::new(cfg.clone(), Arc::clone(&shared), broadcaster.clone());
+    let worker_handle = thread::Builder::new()
+        .name("voice-worker".into())
+        .spawn(move || worker.run_loop(job_rx))?;
+
+    loop {
+        if shutdown.load(Ordering::Acquire) || SIGNAL_SHUTDOWN.load(Ordering::Acquire) {
+            break;
+        }
+        match listener.accept() {
+            Ok((stream, _addr)) => {
+                let _ = stream.set_nonblocking(false);
+                let client_id = next_client_id.fetch_add(1, Ordering::Relaxed);
+                let writer_stream = match stream.try_clone() {
+                    Ok(s) => s,
+                    Err(_) => continue,
+                };
+                let sink = ClientSink::spawn(client_id, writer_stream);
+                broadcaster.add(sink.clone());
+
+                let reader = BufReader::new(stream);
+                let job_tx = job_tx.clone();
+                let shared = Arc::clone(&shared);
+                let broadcaster = broadcaster.clone();
+                let shutdown = Arc::clone(&shutdown);
+                let next_session_seq = Arc::clone(&next_session_seq);
+                let default_engine = cfg.default_engine;
+
+                thread::Builder::new()
+                    .name(format!("voice-client-{client_id}"))
+                    .spawn(move || {
+                        handle_client(
+                            reader,
+                            sink,
+                            job_tx,
+                            shared,
+                            broadcaster,
+                            shutdown,
+                            next_session_seq,
+                            default_engine,
+                        );
+                    })
+                    .ok();
+            }
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) => {
+                eprintln!("[daemon] accept error: {e}");
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
+
+    signal_active_ctl(&shared, None, CTL_CANCEL);
+    let _ = job_tx.send(WorkerJob::Shutdown);
+    let _ = worker_handle.join();
+    let _ = std::fs::remove_file(&cfg.socket_path);
+    eprintln!("[daemon] stopped cleanly");
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_client(
+    reader: BufReader<UnixStream>,
+    sink: ClientSink,
+    job_tx: mpsc::Sender<WorkerJob>,
+    shared: Arc<Mutex<SharedState>>,
+    broadcaster: Broadcaster,
+    shutdown: Arc<AtomicBool>,
+    next_session_seq: Arc<AtomicU64>,
+    default_engine: EngineKind,
+) {
+    for line_res in reader.lines() {
+        let line = match line_res {
+            Ok(l) => l,
+            Err(_) => break,
+        };
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let cmd = match Command::from_ndjson_line(trimmed) {
+            Ok(c) => c,
+            Err(err) => {
+                let ev = Event::error(None, "invalid_command", Some(err.to_string()), None);
+                sink.send_direct(&ev.to_ndjson_line());
+                continue;
+            }
+        };
+
+        match cmd {
+            Command::Status => {
+                let ev = shared.lock().map(|s| s.status_event()).unwrap_or_else(|_| {
+                    Event::error(None, "state_poisoned", None, None)
+                });
+                sink.send_direct(&ev.to_ndjson_line());
+            }
+            Command::Start {
+                session_id,
+                mode: _,
+                engine,
+                allow_twopass,
+            } => {
+                let Some((sid, ctl)) =
+                    try_begin_session(&shared, "Start", session_id, &next_session_seq)
+                else {
+                    continue;
+                };
+                if job_tx
+                    .send(WorkerJob::StartLive {
+                        session_id: sid.clone(),
+                        ctl,
+                        engine: engine.unwrap_or(default_engine),
+                        allow_twopass,
+                    })
+                    .is_err()
+                {
+                    clear_active_ctl(&shared, &sid);
+                }
+            }
+            Command::Replay {
+                session_id,
+                wav,
+                pace,
+                chunk_ms,
+                lead_silence_ms,
+                trail_silence_ms,
+                tail_pad_ms,
+                engine,
+                allow_twopass,
+                mock_text,
+            } => {
+                let Some((sid, ctl)) =
+                    try_begin_session(&shared, "Replay", session_id, &next_session_seq)
+                else {
+                    continue;
+                };
+                if job_tx
+                    .send(WorkerJob::Replay {
+                        session_id: sid.clone(),
+                        ctl,
+                        wav,
+                        pace,
+                        chunk_ms,
+                        lead_silence_ms,
+                        trail_silence_ms,
+                        tail_pad_ms,
+                        engine: engine.unwrap_or(default_engine),
+                        allow_twopass,
+                        mock_text,
+                    })
+                    .is_err()
+                {
+                    clear_active_ctl(&shared, &sid);
+                }
+            }
+            Command::Stop { session_id } => {
+                signal_active_ctl(&shared, session_id.as_deref(), CTL_STOP);
+            }
+            Command::Cancel { session_id } => {
+                signal_active_ctl(&shared, session_id.as_deref(), CTL_CANCEL);
+            }
+            Command::Shutdown => {
+                signal_active_ctl(&shared, None, CTL_CANCEL);
+                shutdown.store(true, Ordering::SeqCst);
+                let _ = job_tx.send(WorkerJob::Shutdown);
+                break;
+            }
+        }
+    }
+
+    broadcaster.remove(sink.id);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct StaticSource {
+        chunks: Vec<Vec<i16>>,
+        idx: usize,
+        delay: Duration,
+    }
+
+    impl AudioSource for StaticSource {
+        fn sample_rate(&self) -> u32 {
+            AUDIO_SAMPLE_RATE
+        }
+
+        fn read_chunk(&mut self, buf: &mut [i16]) -> io::Result<usize> {
+            if !self.delay.is_zero() {
+                thread::sleep(self.delay);
+            }
+            if self.idx >= self.chunks.len() {
+                return Ok(0);
+            }
+            let chunk = &self.chunks[self.idx];
+            self.idx += 1;
+            let n = buf.len().min(chunk.len());
+            buf[..n].copy_from_slice(&chunk[..n]);
+            Ok(n)
+        }
+    }
+
+    struct SilentTimeoutSource;
+
+    impl AudioSource for SilentTimeoutSource {
+        fn sample_rate(&self) -> u32 {
+            AUDIO_SAMPLE_RATE
+        }
+
+        fn read_chunk(&mut self, _buf: &mut [i16]) -> io::Result<usize> {
+            thread::sleep(Duration::from_millis(10));
+            Err(io::Error::new(io::ErrorKind::TimedOut, "simulated timeout"))
+        }
+    }
+
+    fn make_test_worker() -> (
+        DaemonWorker,
+        Arc<Mutex<SharedState>>,
+        mpsc::Receiver<String>,
+    ) {
+        let cfg = DaemonConfig {
+            default_engine: EngineKind::Mock,
+            warmup_on_start: false,
+            preroll_on_start_ms: 0,
+            ..DaemonConfig::default()
+        };
+        let shared = Arc::new(Mutex::new(SharedState {
+            started_at: Instant::now(),
+            state: SessionState::Idle,
+            active_session_id: None,
+            active_ctl: None,
+            default_engine: cfg.default_engine,
+            commit_mode: cfg.commit_mode,
+            resident_xasr: false,
+            cloud_pool_state: "disconnected".to_string(),
+            sessions_completed: 0,
+        }));
+        let broadcaster = Broadcaster::default();
+        let (tx, rx) = mpsc::sync_channel::<String>(256);
+        broadcaster.add(ClientSink { id: 1, tx });
+        let worker = DaemonWorker::new(cfg, Arc::clone(&shared), broadcaster);
+        (worker, shared, rx)
+    }
+
+    fn drain_events(rx: &mpsc::Receiver<String>) -> Vec<Event> {
+        let mut events = Vec::new();
+        while let Ok(line) = rx.try_recv() {
+            events.push(serde_json::from_str(&line).unwrap());
+        }
+        events
+    }
+
+    #[test]
+    fn default_socket_path_uses_lynx_voice_name() {
+        let p = default_socket_path();
+        assert_eq!(p.file_name().and_then(|s| s.to_str()), Some("lynx-voice.sock"));
+    }
+
+    #[test]
+    fn duplicate_start_while_active_is_ignored() {
+        let shared = Arc::new(Mutex::new(SharedState {
+            started_at: Instant::now(),
+            state: SessionState::Idle,
+            active_session_id: None,
+            active_ctl: None,
+            default_engine: EngineKind::Mock,
+            commit_mode: CommitMode::DryRun,
+            resident_xasr: false,
+            cloud_pool_state: "disconnected".to_string(),
+            sessions_completed: 0,
+        }));
+        let seq = AtomicU64::new(1);
+
+        let (sid1, ctl1) = try_begin_session(&shared, "Start", None, &seq)
+            .expect("first start should be accepted");
+        assert_eq!(sid1, "s1");
+
+        // Rapid duplicate Start calls must be ignored without advancing sequence.
+        assert!(try_begin_session(&shared, "Start", None, &seq).is_none());
+        assert!(try_begin_session(&shared, "Start", Some("dup".into()), &seq).is_none());
+        assert_eq!(seq.load(Ordering::Relaxed), 2);
+
+        // Stop targeting a mismatched session id must NOT affect s1.
+        assert!(!signal_active_ctl(&shared, Some("other"), CTL_STOP));
+        assert_eq!(ctl1.load(Ordering::Acquire), CTL_RUN);
+
+        // Stop targeting s1 works; Cancel escalates; Stop cannot downgrade Cancel.
+        assert!(signal_active_ctl(&shared, Some("s1"), CTL_STOP));
+        assert_eq!(ctl1.load(Ordering::Acquire), CTL_STOP);
+        assert!(signal_active_ctl(&shared, None, CTL_CANCEL));
+        assert_eq!(ctl1.load(Ordering::Acquire), CTL_CANCEL);
+        assert!(signal_active_ctl(&shared, None, CTL_STOP));
+        assert_eq!(ctl1.load(Ordering::Acquire), CTL_CANCEL);
+
+        clear_active_ctl(&shared, &sid1);
+        let (sid2, _) = try_begin_session(&shared, "Start", None, &seq)
+            .expect("start after clear should succeed");
+        assert_eq!(sid2, "s2");
+    }
+
+    #[test]
+    fn early_stop_before_worker_start_is_not_overwritten() {
+        let (mut worker, shared, rx) = make_test_worker();
+        let seq = AtomicU64::new(1);
+        let (sid, ctl) = try_begin_session(&shared, "Start", None, &seq).unwrap();
+
+        // Stop arrives before run_session_with_source begins.
+        assert!(signal_active_ctl(&shared, Some(&sid), CTL_STOP));
+        assert_eq!(ctl.load(Ordering::Acquire), CTL_STOP);
+
+        let src = StaticSource {
+            chunks: vec![vec![500i16; 320]; 20],
+            idx: 0,
+            delay: Duration::ZERO,
+        };
+        worker.run_session_with_source(
+            sid.clone(),
+            Arc::clone(&ctl),
+            EngineKind::Mock,
+            SessionOptions::default(),
+            20,
+            SessionPolicy::live(),
+            src,
+        );
+
+        // Token must remain CTL_STOP (never overwritten back to CTL_RUN).
+        assert_eq!(ctl.load(Ordering::Acquire), CTL_STOP);
+        assert!(shared.lock().unwrap().active_ctl.is_none());
+        assert_eq!(shared.lock().unwrap().sessions_completed, 0);
+
+        let events = drain_events(&rx);
+        assert!(!events.iter().any(|e| matches!(e, Event::Final { .. })));
+        assert!(!events.iter().any(|e| matches!(e, Event::Error { .. })));
+        assert!(matches!(
+            events.last(),
+            Some(Event::State {
+                state: SessionState::Idle,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn short_live_utterance_triggers_silent_cancel() {
+        let (mut worker, shared, rx) = make_test_worker();
+        let seq = AtomicU64::new(1);
+        let (sid, ctl) = try_begin_session(&shared, "Start", None, &seq).unwrap();
+        let ctl_for_stopper = Arc::clone(&ctl);
+
+        // Stop after ~40ms (well below the 180ms / 2,880-sample minimum).
+        let stopper = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(25));
+            ctl_for_stopper.fetch_max(CTL_STOP, Ordering::Release);
+        });
+
+        let src = StaticSource {
+            chunks: vec![vec![600i16; 320]; 20], // 20ms per chunk
+            idx: 0,
+            delay: Duration::from_millis(15),
+        };
+        worker.run_session_with_source(
+            sid,
+            ctl,
+            EngineKind::Mock,
+            SessionOptions::default(),
+            20,
+            SessionPolicy::live(),
+            src,
+        );
+        stopper.join().unwrap();
+
+        assert!(shared.lock().unwrap().active_ctl.is_none());
+        assert_eq!(shared.lock().unwrap().sessions_completed, 0);
+
+        let events = drain_events(&rx);
+        assert!(!events.iter().any(|e| matches!(e, Event::Final { .. })));
+        assert!(!events.iter().any(|e| matches!(e, Event::Error { .. })));
+        assert!(matches!(
+            events.last(),
+            Some(Event::State {
+                state: SessionState::Idle,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn dead_mic_watchdog_emits_error_and_returns_idle() {
+        let (mut worker, shared, rx) = make_test_worker();
+        let seq = AtomicU64::new(1);
+        let (sid, ctl) = try_begin_session(&shared, "Start", None, &seq).unwrap();
+
+        let policy = SessionPolicy {
+            is_live: true,
+            min_utterance_samples: MIN_UTTERANCE_SAMPLES,
+            max_utterance_duration: Duration::from_secs(5),
+            dead_mic_timeout: Duration::from_millis(50),
+        };
+        worker.run_session_with_source(
+            sid,
+            ctl,
+            EngineKind::Mock,
+            SessionOptions::default(),
+            20,
+            policy,
+            SilentTimeoutSource,
+        );
+
+        assert!(shared.lock().unwrap().active_ctl.is_none());
+        let events = drain_events(&rx);
+        assert!(events.iter().any(|e| matches!(
+            e,
+            Event::Error { code, .. } if code == "mic_silent_timeout"
+        )));
+        assert!(!events.iter().any(|e| matches!(e, Event::Final { .. })));
+        assert!(matches!(
+            events.last(),
+            Some(Event::State {
+                state: SessionState::Idle,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn max_duration_triggers_clean_stop_and_final() {
+        let (mut worker, shared, rx) = make_test_worker();
+        let seq = AtomicU64::new(1);
+        let (sid, ctl) = try_begin_session(&shared, "Start", None, &seq).unwrap();
+
+        let policy = SessionPolicy {
+            is_live: true,
+            min_utterance_samples: 0,
+            max_utterance_duration: Duration::from_millis(60),
+            dead_mic_timeout: Duration::from_secs(5),
+        };
+        let src = StaticSource {
+            chunks: vec![vec![800i16; 320]; 100],
+            idx: 0,
+            delay: Duration::from_millis(15),
+        };
+        worker.run_session_with_source(
+            sid,
+            ctl,
+            EngineKind::Mock,
+            SessionOptions::default(),
+            20,
+            policy,
+            src,
+        );
+
+        assert!(shared.lock().unwrap().active_ctl.is_none());
+        assert_eq!(shared.lock().unwrap().sessions_completed, 1);
+        let events = drain_events(&rx);
+        assert!(events.iter().any(|e| matches!(e, Event::Final { .. })));
+        assert!(matches!(
+            events.last(),
+            Some(Event::State {
+                state: SessionState::Idle,
+                ..
+            })
+        ));
+    }
+}

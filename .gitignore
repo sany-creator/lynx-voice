@@ -1,0 +1,7 @@
+/target
+/fcitx5-lynxvoice/build
+/.deps
+*.sock
+*.log
+/bench/bench_sherpa
+.DS_Store
