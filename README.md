@@ -20,13 +20,13 @@ lynx-voice stop
 lynx-voice status
 ```
 
-在任意输入框**按住 `F8` 说话、松开上屏**（`Esc` 取消）。联网时自动使用云端流式识别，离线时自动回落本地识别。
+在任意输入框**按住快捷键说话、松开上屏**（`Esc` 取消，默认 `F8`，可在设置面板修改）。
 
 ## 架构方向
 
 采用「**跨平台核心内核 + 平台薄接入层**」分层，后续扩展 macOS / Windows / 移动端时保持内核不变：
 
-- **核心内核（跨平台 Rust）**：会话状态机、音频缓冲与端点控制、ASR 引擎抽象（本地 `x-asr` / 云端长连接池）以及统一 NDJSON 事件协议。
+- **核心内核（跨平台 Rust）**：会话状态机、音频缓冲与端点控制、统一 `AsrEngine` 接口（当前内置纯 Rust 豆包流式引擎）以及统一 NDJSON 事件协议。
 - **UI 层（`lynx-rust`）**：复用同一套极简胶囊组件与状态驱动，仅由宿主 `lynx-host` 提供各平台的透明悬浮层能力。
 - **平台接入层（尽量薄）**：只负责平台专属的音频采集、快捷键触发与上屏提交（例如 Linux 侧的 PipeWire + `fcitx5-lynxvoice`；未来 macOS 的 CoreAudio + IMK/CGEvent、Windows 的 WASAPI + TSF/SendInput）。
 
@@ -36,8 +36,8 @@ lynx-voice status
 lynx-voice/
 ├── Cargo.toml                         # Rust workspace (voice-daemon + lynx-voice-ui)
 ├── crates/
-│   ├── voice-daemon/                  # 常驻守护进程 + voice-cli（PipeWire / x-asr / NDJSON IPC）
-│   └── lynx-voice-ui/                 # 基于 lynx-rust 的透明悬浮胶囊 + 控制台
+│   ├── voice-daemon/                  # 常驻守护进程 + voice-cli（PipeWire / 内置豆包流式 / NDJSON IPC）
+│   └── lynx-voice-ui/                 # 基于 lynx-rust 的透明悬浮胶囊 + 设置面板
 ├── fcitx5-lynxvoice/                  # 极薄 C++20 fcitx5 Module 插件（无 Qt/DBus/ONNX）
 ├── scripts/
 │   ├── start.sh                       # 一键启动 daemon + 常驻隐藏胶囊 + fcitx5 -r
@@ -64,17 +64,17 @@ ctest --test-dir fcitx5-lynxvoice/build --output-on-failure
 ## 安装与日常使用
 
 ```bash
-# 用户态安装 fcitx5-lynxvoice 到 ~/.local/lib/fcitx5/（不修改 /usr 或现有 vinput 配置）
+# 用户态安装 fcitx5-lynxvoice 到 ~/.local/lib/fcitx5/
 ./fcitx5-lynxvoice/install-user.sh
 
-# 启动（自动等待 x-asr 预热完成后拉起隐藏胶囊与 fcitx5）
+# 启动（自动完成引擎预热后拉起隐藏胶囊与 fcitx5）
 ./scripts/start.sh
 
 # 停止
 ./scripts/stop.sh
 ```
 
-- 默认快捷键：**按住 `F8` 说话、松开直接上屏**（`Esc` 取消），避免与 `fcitx5-vinput`（`Control_R`）或拼音 `Shift` 冲突。
+- 默认快捷键：**按住 `F8` 说话、松开直接上屏**（`Esc` 取消）。
 - 修改触发键或模式：编辑 `~/.config/fcitx5/conf/lynxvoice.conf`（`TriggerKey` 须使用 `[TriggerKey]\n0=...` INI 节格式，`TriggerMode=Hold|Toggle`）。
 - 若要开机自动加载用户态 `.so`，在会话环境中设置：
   `FCITX_ADDON_DIRS=/usr/lib/fcitx5:$HOME/.local/lib/fcitx5`
@@ -97,7 +97,7 @@ cargo run --release -p lynx-voice-ui -- --mode dashboard
 ## 依赖说明
 
 - **LynxEngine Linux SDK**：`lynx-voice-ui` 通过相对路径依赖 `../lynx-rust`，运行时自动向上查找 `.deps/lynx-sdk/current/linux/{liblynx.so,icudtl.dat}`（该目录已 `.gitignore`）。
-- **本地 ASR 模型**：`voice-daemon --engine xasr` 运行时加载 `/usr/lib/fcitx5-vinput/libsherpa-onnx-c-api.so`（1.13.8）与本机 `x-asr-960ms` 模型，支持 800ms 尾静音自动补零防止尾词截断。
+- **音频编码库**：内置豆包流式引擎运行时动态加载系统 `libopus.so.0`（可通过 `LYNX_VOICE_LIBOPUS_PATH` 或 `--libopus` 覆盖），无需 Python 或外部 `vinput` 脚本。
 - **性能与设计文档**：见 [bench/REPORT.md](bench/REPORT.md)、[docs/e2e-results.md](docs/e2e-results.md)、[docs/design.md](docs/design.md) 与 [docs/wayland-env.md](docs/wayland-env.md)。
 
 ## License

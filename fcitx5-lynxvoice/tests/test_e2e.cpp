@@ -195,7 +195,7 @@ int main() {
                      R"({"ev":"state","state":"recording","session_id":"s1","ts_us":1})"
                      "\n");
             sendLine(clientFd,
-                     R"({"ev":"error","session_id":"s1","code":"cloud_unavailable","message":"fallback","fallback":"xasr","ts_us":2})"
+                     R"({"ev":"error","session_id":"s1","code":"cloud_unavailable","message":"fallback","fallback":"mock","ts_us":2})"
                      "\n");
             // Stale session_id events must be ignored and must not reset s1.
             sendLine(clientFd,

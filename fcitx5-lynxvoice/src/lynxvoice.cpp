@@ -397,7 +397,7 @@ void LynxVoiceAddon::handleVoiceEvent(const VoiceEvent &ev) {
         break;
     case VoiceEventType::Error:
         if (!ev.fallback.empty()) {
-            // Non-fatal fallback notification (e.g. cloud_unavailable -> xasr).
+            // Non-fatal fallback notification.
             FCITX_INFO() << "lynxvoice: fallback to " << ev.fallback << " ("
                          << ev.code << ")";
             return;

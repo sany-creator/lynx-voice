@@ -8,8 +8,8 @@
 using namespace lynxvoice;
 
 static void testEncodeCommands() {
-    assert(encodeStartCommand("ptt", "xasr") ==
-           R"({"cmd":"start","mode":"ptt","engine":"xasr"})" "\n");
+    assert(encodeStartCommand("ptt", "doubao") ==
+           R"({"cmd":"start","mode":"ptt","engine":"doubao"})" "\n");
     assert(encodeStartCommand("ptt", "a\"b\\c\n") ==
            R"({"cmd":"start","mode":"ptt","engine":"a\"b\\c\n"})" "\n");
     assert(encodeStopCommand() == R"({"cmd":"stop"})" "\n");
@@ -31,18 +31,18 @@ static void testParseAllEventTypes() {
 
     // partial with UTF-8 CJK + English
     assert(parseVoiceEvent(
-        R"({"ev":"partial","session_id":"s1","engine":"xasr","pass":1,"text":"这个是频繁的啊，frequently","ts_us":23456})",
+        R"({"ev":"partial","session_id":"s1","engine":"doubao","pass":1,"text":"这个是频繁的啊，frequently","ts_us":23456})",
         ev));
     assert(ev.type == VoiceEventType::Partial);
     assert(ev.sessionId == "s1");
-    assert(ev.engine == "xasr");
+    assert(ev.engine == "doubao");
     assert(ev.pass == 1);
     assert(ev.text == "这个是频繁的啊，frequently");
     assert(ev.tsUs == 23456);
 
     // final with metrics and escaped quotes + unicode escape
     assert(parseVoiceEvent(
-        R"({"ev":"final","session_id":"s1","engine":"xasr","pass":2,"text":"say \"hi\" \u9891\u7e41\uD83D\uDE00","metrics":{"cold_start_ms":1.2,"ttfp_ms":420.5,"end_to_final_ms":31.4,"audio_dur_ms":4690.0,"rtf":0.035,"tail_pad_ms":800},"ts_us":999})",
+        R"({"ev":"final","session_id":"s1","engine":"doubao","pass":2,"text":"say \"hi\" \u9891\u7e41\uD83D\uDE00","metrics":{"cold_start_ms":1.2,"ttfp_ms":420.5,"end_to_final_ms":31.4,"audio_dur_ms":4690.0,"rtf":0.035},"ts_us":999})",
         ev));
     assert(ev.type == VoiceEventType::Final);
     assert(ev.pass == 2);
@@ -55,12 +55,12 @@ static void testParseAllEventTypes() {
 
     // error with optional null fields and fallback
     assert(parseVoiceEvent(
-        R"({"ev":"error","session_id":"s1","code":"cloud_unavailable","message":"offline","fallback":"xasr","ts_us":5})",
+        R"({"ev":"error","session_id":"s1","code":"cloud_unavailable","message":"offline","fallback":"mock","ts_us":5})",
         ev));
     assert(ev.type == VoiceEventType::Error);
     assert(ev.code == "cloud_unavailable");
     assert(ev.message == "offline");
-    assert(ev.fallback == "xasr");
+    assert(ev.fallback == "mock");
 
     assert(parseVoiceEvent(
         R"({"ev":"error","session_id":null,"code":"mic_fail","message":null,"fallback":null,"ts_us":6})",
@@ -81,11 +81,11 @@ static void testParseAllEventTypes() {
 
     // status with extra fields
     assert(parseVoiceEvent(
-        R"({"ev":"status","state":"idle","active_session_id":null,"engine":"xasr","commit_mode":"dry-run","resident_xasr":true,"cloud_pool_state":"cold","uptime_ms":500,"sessions_completed":3,"ts_us":8})",
+        R"({"ev":"status","state":"idle","active_session_id":null,"engine":"doubao","available_engines":["doubao","mock"],"commit_mode":"dry-run","uptime_ms":500,"sessions_completed":3,"ts_us":8})",
         ev));
     assert(ev.type == VoiceEventType::Status);
     assert(ev.state == "idle");
-    assert(ev.engine == "xasr");
+    assert(ev.engine == "doubao");
 
     // unknown event type still parses cleanly
     assert(parseVoiceEvent(R"({"ev":"future_event","payload":[1,2,{"a":"b"}]})",

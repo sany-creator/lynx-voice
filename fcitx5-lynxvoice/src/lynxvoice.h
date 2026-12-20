@@ -98,7 +98,7 @@ FCITX_CONFIGURATION(
         this, "TriggerMode", "触发方式", LynxVoiceTriggerMode::Hold};
     fcitx::Option<std::string> socketPath{
         this, "SocketPath", "服务地址（留空使用默认）", ""};
-    fcitx::Option<std::string> engine{this, "Engine", "识别引擎（doubao / xasr）", "doubao"};
+    fcitx::Option<std::string> engine{this, "Engine", "识别引擎（doubao）", "doubao"};
     fcitx::Option<bool> showPreedit{
         this, "ShowPreedit", "边说边在光标处显示文字", true};);
 
