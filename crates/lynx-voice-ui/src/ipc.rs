@@ -22,10 +22,10 @@ pub const WAVE_BAR_COUNT: usize = 7;
 pub const SYM_WINDOW: [f32; WAVE_BAR_COUNT] = [0.42, 0.72, 0.92, 1.00, 0.92, 0.72, 0.42];
 
 /// EMA smoothing factors (previous weight / new weight).
-const EMA_ATTACK_PREV: f32 = 0.45;
-const EMA_ATTACK_NEW: f32 = 0.55;
-const EMA_RELEASE_PREV: f32 = 0.72;
-const EMA_RELEASE_NEW: f32 = 0.28;
+const EMA_ATTACK_PREV: f32 = 0.62;
+const EMA_ATTACK_NEW: f32 = 0.38;
+const EMA_RELEASE_PREV: f32 = 0.82;
+const EMA_RELEASE_NEW: f32 = 0.18;
 
 /// Subtle symmetric delta gain per bar so transient bursts ripple gently.
 const DELTA_MOD: [f32; WAVE_BAR_COUNT] = [0.92, 1.02, 0.96, 1.08, 0.96, 1.02, 0.92];

@@ -86,7 +86,10 @@ fn main() {
             };
 
             let start_hidden = !cfg.simulate_replay && cfg.initial_state == VoiceState::Idle;
-            lynx_host::run(move |app| match app.open(win, DioxusApp::new(App)) {
+            let app_view = DioxusApp::new(App).with_compiled_css(
+                include_bytes!(concat!(env!("OUT_DIR"), "/pill.lynx.css")).as_slice(),
+            );
+            lynx_host::run(move |app| match app.open(win, app_view) {
                 Ok(handle) => {
                     set_window_handle(handle.clone());
                     if start_hidden {

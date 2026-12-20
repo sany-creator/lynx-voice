@@ -254,10 +254,10 @@ pub struct AppState {
     pub ttfp_ms: u32,
     pub tail_ms: u32,
     pub levels: [u8; WAVE_BAR_COUNT],
-    pub display_levels: [f32; WAVE_BAR_COUNT],
     pub vad_active: bool,
+    pub dot_bright: bool,
+    pub pulse_running: bool,
     pub breath_tick: u32,
-    pub breath_phase: f32,
     pub wave_phase: u8,
     pub active_session_id: Option<String>,
     pub session_start_ts_us: Option<u64>,
@@ -266,7 +266,6 @@ pub struct AppState {
     pub replay_gen: u64,
     pub hide_gen: u64,
     pub wave_gen: u64,
-    pub anim_running: bool,
     pub waveform: WaveformFilter,
     pub history: Vec<UtteranceRecord>,
 }
@@ -294,10 +293,10 @@ impl AppState {
             ttfp_ms: 794,
             tail_ms: 382,
             levels: [0; WAVE_BAR_COUNT],
-            display_levels: [0.0; WAVE_BAR_COUNT],
             vad_active: false,
+            dot_bright: true,
+            pulse_running: false,
             breath_tick: 0,
-            breath_phase: 0.5,
             wave_phase: 1,
             active_session_id: None,
             session_start_ts_us: None,
@@ -306,7 +305,6 @@ impl AppState {
             replay_gen: 0,
             hide_gen: 0,
             wave_gen: 0,
-            anim_running: false,
             waveform: WaveformFilter::new(),
             history: seed_history(),
         };
@@ -337,10 +335,8 @@ impl AppState {
                 self.error_message.clear();
                 self.elapsed_ms = 4000;
                 self.levels = [28, 56, 82, 96, 82, 56, 28];
-                self.display_levels = self.levels.map(|v| v as f32);
                 self.vad_active = true;
                 self.breath_tick = 2;
-                self.breath_phase = 0.72;
             }
             VoiceState::Streaming => {
                 self.committed_text = "这个是频繁的啊，".to_owned();
@@ -350,10 +346,8 @@ impl AppState {
                 self.elapsed_ms = 4000;
                 self.ttfp_ms = 794;
                 self.levels = [32, 62, 86, 100, 86, 62, 32];
-                self.display_levels = self.levels.map(|v| v as f32);
                 self.vad_active = true;
                 self.breath_tick = 4;
-                self.breath_phase = 0.85;
             }
             VoiceState::Correcting => {
                 self.committed_text = "这个是频繁的啊，不认识记下来，".to_owned();
@@ -445,33 +439,6 @@ impl AppState {
         }
     }
 
-    /// Advances the continuous 60fps pill breathing dot and interpolated waveform bars.
-    pub fn step_pill_animation(&mut self, elapsed_secs: f32, dt_secs: f32) {
-        let dt = dt_secs.clamp(0.001, 0.10);
-        // Smooth 1.6s cosine breathing cycle independent of IPC audio chunk cadence.
-        self.breath_phase = 0.5 - 0.5 * (elapsed_secs * std::f32::consts::TAU / 1.6).cos();
-
-        let attack_alpha = 1.0 - (-dt / 0.036).exp();
-        let release_alpha = 1.0 - (-dt / 0.095).exp();
-        for i in 0..WAVE_BAR_COUNT {
-            let mut target = self.levels[i] as f32;
-            if !self.vad_active && target < 6.0 {
-                // Gentle quiet micro-ripple so the listening capsule feels alive at 60fps.
-                let phase = elapsed_secs * 3.4 - (i as f32 - 3.0).abs() * 0.55;
-                let ripple = 0.5 + 0.5 * phase.sin();
-                let center_weight = 1.0 - (i as f32 - 3.0).abs() * 0.22;
-                target = target.max(ripple * 7.5 * center_weight);
-            }
-            let cur = self.display_levels[i];
-            let alpha = if target > cur {
-                attack_alpha
-            } else {
-                release_alpha
-            };
-            self.display_levels[i] = (cur + (target - cur) * alpha).clamp(0.0, 100.0);
-        }
-    }
-
     pub fn apply_daemon_event(&mut self, ev: DaemonEvent) -> PillAction {
         self.replay_active = false;
         match ev {
@@ -492,7 +459,6 @@ impl AppState {
                     self.vad_active = false;
                     self.waveform.reset();
                     self.levels = [0; WAVE_BAR_COUNT];
-                    self.display_levels = [0.0; WAVE_BAR_COUNT];
                 }
                 if state == VoiceState::Idle {
                     if matches!(self.voice_state, VoiceState::Done | VoiceState::Error) {
@@ -503,7 +469,6 @@ impl AppState {
                     self.vad_active = false;
                     self.waveform.reset();
                     self.levels = [0; WAVE_BAR_COUNT];
-                    self.display_levels = [0.0; WAVE_BAR_COUNT];
                     self.badge_text.clear();
                     return PillAction::HideNow;
                 }
@@ -627,7 +592,6 @@ impl AppState {
                 self.vad_active = false;
                 self.waveform.reset();
                 self.levels = [0; WAVE_BAR_COUNT];
-                self.display_levels = [0.0; WAVE_BAR_COUNT];
 
                 if text.trim().is_empty() {
                     self.committed_text.clear();
@@ -1077,21 +1041,6 @@ mod tests {
         assert_eq!(bar_height_px(100), 20);
         assert!((dot_opacity(1, 1) - 1.0).abs() < f32::EPSILON);
         assert!(dot_opacity(1, 0) < 1.0);
-    }
-
-    #[test]
-    fn pill_animation_interpolates_breath_and_bars_smoothly() {
-        let mut s = AppState::for_state(ViewMode::Pill, VoiceState::Listening);
-        s.levels = [0, 20, 60, 100, 60, 20, 0];
-        s.display_levels = [0.0; WAVE_BAR_COUNT];
-        s.step_pill_animation(0.0, 0.016);
-        assert!(s.breath_phase < 0.01);
-        let first_center = s.display_levels[3];
-        assert!(first_center > 10.0 && first_center < 60.0);
-
-        s.step_pill_animation(0.8, 0.016);
-        assert!(s.breath_phase > 0.99);
-        assert!(s.display_levels[3] > first_center);
         assert!((bar_height_px_f32(50.0) - 12.0).abs() < 0.01);
     }
 

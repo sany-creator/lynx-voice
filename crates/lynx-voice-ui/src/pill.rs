@@ -104,6 +104,7 @@ pub fn OverlayPillCard(state: AppState, embedded: bool) -> Element {
             let timer_text = format_elapsed(state.elapsed_ms);
             rsx! {
                 div {
+                    class: "lynx-pill",
                     width: "164px",
                     height: "38px",
                     border_radius: "19px",
@@ -119,8 +120,8 @@ pub fn OverlayPillCard(state: AppState, embedded: bool) -> Element {
                     align_items: "center",
                     justify_content: "space-between",
 
-                    RecDotHalo { breath: state.breath_phase, vad: state.vad_active }
-                    Waveform7 { levels: state.display_levels, vad: state.vad_active }
+                    RecDotHalo { vad: state.vad_active, bright: state.dot_bright }
+                    Waveform7 { levels: state.levels, vad: state.vad_active }
                     span {
                         width: "34px",
                         text_align: "right",
@@ -229,44 +230,52 @@ pub fn OverlayPillCard(state: AppState, embedded: bool) -> Element {
 }
 
 #[component]
-fn RecDotHalo(breath: f32, vad: bool) -> Element {
-    let p = breath.clamp(0.0, 1.0);
-    let halo_alpha = if vad {
-        0.14 + p * 0.14
-    } else {
-        0.08 + p * 0.12
+fn RecDotHalo(vad: bool, bright: bool) -> Element {
+    let halo_class = match (vad, bright) {
+        (true, true) => "rec-halo-vad-hi",
+        (true, false) => "rec-halo-vad",
+        (false, true) => "rec-halo-hi",
+        (false, false) => "rec-halo",
     };
-    let dot_alpha = if vad {
-        0.84 + p * 0.16
-    } else {
-        0.74 + p * 0.22
+    let dot_class = match (vad, bright) {
+        (true, true) => "rec-dot-vad-hi",
+        (true, false) => "rec-dot-vad",
+        (false, true) => "rec-dot-hi",
+        (false, false) => "rec-dot",
     };
-    let halo_bg = format!("rgba(255,69,58,{halo_alpha:.3})");
-    let dot_bg = format!("rgba(255,69,58,{dot_alpha:.3})");
 
     rsx! {
         div {
             width: "16px",
             height: "16px",
-            border_radius: "8px",
-            background_color: "{halo_bg}",
+            position: "relative",
             display: "flex",
             align_items: "center",
             justify_content: "center",
             flex_shrink: "0",
 
+            // Keep halo and dot as siblings so halo opacity never multiplies the dot!
             div {
+                class: "{halo_class}",
+                position: "absolute",
+                left: "0px",
+                top: "0px",
+                width: "16px",
+                height: "16px",
+                border_radius: "8px",
+            }
+            div {
+                class: "{dot_class}",
                 width: "7px",
                 height: "7px",
                 border_radius: "3.5px",
-                background_color: "{dot_bg}",
             }
         }
     }
 }
 
 #[component]
-fn Waveform7(levels: [f32; 7], vad: bool) -> Element {
+fn Waveform7(levels: [u8; 7], vad: bool) -> Element {
     rsx! {
         div {
             width: "38px",
@@ -279,7 +288,7 @@ fn Waveform7(levels: [f32; 7], vad: bool) -> Element {
 
             for (idx, level) in levels.iter().enumerate() {
                 {
-                    let px = bar_height_px_f32(*level).min(18.0);
+                    let px = bar_height_px_f32(*level as f32).min(18.0);
                     let mr = if idx < 6 { "4px" } else { "0px" };
                     let color = if !vad {
                         PILL_WAVE_QUIET
@@ -291,6 +300,7 @@ fn Waveform7(levels: [f32; 7], vad: bool) -> Element {
                     rsx! {
                         div {
                             key: "wbar-{idx}",
+                            class: "wave-bar",
                             width: "2px",
                             height: "{px:.2}px",
                             border_radius: "1px",
