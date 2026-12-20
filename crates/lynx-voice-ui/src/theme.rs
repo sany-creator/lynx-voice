@@ -1,4 +1,4 @@
-//! Visual design tokens for LynxVoice.
+//! Visual design tokens for LynxVoice v2 (neutral dark charcoal, restrained minimalism).
 //!
 //! Linux Skia in LynxEngine disables Fontconfig and scans `/usr/share/fonts/`
 //! directly, so every text-bearing container explicitly sets [`FONT_FAMILY`]
@@ -6,69 +6,44 @@
 
 pub const FONT_FAMILY: &str = "Noto Sans CJK SC";
 
-/// Deep obsidian backdrop standing in for compositor-transparent surface on
-/// current `lynx-host` Linux `softbuffer` (which masks alpha to `0x00RRGGBB`).
-pub const BACKDROP_HEX: &str = "#090C11";
-pub const BACKDROP_ARGB: u32 = 0xFF09_0C11;
+/// Neutral dark charcoal canvas (zero blue/cyan gamer-navy tint).
+pub const CANVAS_BG: &str = "#1C1C1E";
+pub const CANVAS_ARGB: u32 = 0xFF1C_1C1E;
 
-/// Surface elevation tokens (dark slate glass-feel palette).
-pub const SURFACE_CARD: &str = "#111620";
-pub const SURFACE_ELEVATED: &str = "#171D2A";
-pub const SURFACE_SUBTLE: &str = "#0D1119";
+/// Grouped inset surfaces & hairline borders.
+pub const GROUP_BG: &str = "#262629";
+pub const GROUP_BORDER: &str = "rgba(255,255,255,0.07)";
+pub const HAIRLINE: &str = "rgba(255,255,255,0.08)";
 
-/// Hairline borders.
-pub const BORDER_SUBTLE: &str = "#212938";
-pub const BORDER_STRONG: &str = "#2E394E";
+/// Recessed control wells, active fills, and keycap badge tokens.
+pub const CONTROL_WELL_BG: &str = "#1A1A1C";
+pub const CONTROL_ACTIVE_BG: &str = "#3A3A3D";
+pub const CONTROL_ACTIVE_BORDER: &str = "rgba(255,255,255,0.12)";
+pub const KEYCAP_BG: &str = "#323236";
+pub const KEYCAP_BORDER: &str = "rgba(255,255,255,0.14)";
 
-/// Typography colors.
-pub const TEXT_PRIMARY: &str = "#F1F5F9";
-pub const TEXT_SECONDARY: &str = "#CBD5E1";
-pub const TEXT_MUTED: &str = "#8B97AB";
-pub const TEXT_DIM: &str = "#5C687D";
+/// Typography hierarchy.
+pub const TEXT_PRIMARY: &str = "#F5F5F7";
+pub const TEXT_SECONDARY: &str = "#98989D";
+pub const TEXT_TERTIARY: &str = "#636366";
 
-/// Semantic state accents.
-pub const ACCENT_SLATE: &str = "#64748B";
-pub const ACCENT_EMERALD: &str = "#10B981";
-pub const ACCENT_EMERALD_SOFT: &str = "#6EE7B7";
-pub const ACCENT_EMERALD_BG: &str = "#0C2922";
-pub const ACCENT_CYAN: &str = "#22D3EE";
-pub const ACCENT_CYAN_SOFT: &str = "#67E8F9";
-pub const ACCENT_CYAN_BG: &str = "#0B2530";
-pub const ACCENT_AMBER: &str = "#F59E0B";
-pub const ACCENT_AMBER_SOFT: &str = "#FCD34D";
-pub const ACCENT_AMBER_BG: &str = "#2D210B";
-pub const ACCENT_CRIMSON: &str = "#F43F5E";
-pub const ACCENT_CRIMSON_SOFT: &str = "#FDA4AF";
-pub const ACCENT_CRIMSON_BG: &str = "#2E121B";
-pub const ACCENT_BLUE: &str = "#3B82F6";
-pub const ACCENT_BLUE_SOFT: &str = "#93C5FD";
-pub const ACCENT_BLUE_BG: &str = "#10213A";
+/// Single restrained interactive accent & switch tokens.
+pub const ACCENT_PRIMARY: &str = "#0A84FF";
+pub const SWITCH_OFF_BG: &str = "#39393D";
+pub const SWITCH_KNOB: &str = "#FFFFFF";
+pub const SWITCH_KNOB_SHADOW: &str = "0 1px 3px rgba(0,0,0,0.35)";
 
-/// Chart series colors for latency breakdown bars.
-pub const BAR_COLD_START: &str = "#6366F1";
-pub const BAR_TTFP: &str = "#22D3EE";
-pub const BAR_JITTER: &str = "#F59E0B";
-pub const BAR_TAIL: &str = "#10B981";
+/// Semantic error & recording tokens.
+pub const SEMANTIC_ERROR: &str = "#FF6961";
+pub const SEMANTIC_ERROR_BG: &str = "rgba(255,69,58,0.15)";
+pub const SEMANTIC_ERROR_BORDER: &str = "rgba(255,69,58,0.36)";
 
-/// Pill elevation shadow tuned for dark backdrop.
-pub const PILL_SHADOW: &str = "0 12px 28px rgba(0,0,0,0.52)";
-
-/// Calm Neon stadium pill palette.
-pub const PILL_SURFACE_TOP: &str = "#171B24";
-pub const PILL_SURFACE_BOT: &str = "#10131A";
-pub const PILL_BORDER_IDLE: &str = "#242C3A";
-pub const PILL_BORDER_LISTENING: &str = "#263B36";
-pub const PILL_BORDER_RECOGNIZING: &str = "#3F3626";
-pub const PILL_BORDER_DONE: &str = "#1F5A47";
-pub const PILL_BORDER_ERROR: &str = "#5E2331";
-pub const PILL_TIMER_FG: &str = "#7E8B9F";
-pub const PILL_LABEL_CALM: &str = "#CBD5E1";
-pub const PILL_WAVE_QUIET: &str = "#34D399";
-pub const PILL_WAVE_ACTIVE: &str = "#10B981";
-pub const PILL_WAVE_PEAK: &str = "#2DD4BF";
-pub const PILL_DONE_BG: &str = "#0D2D23";
-pub const PILL_DONE_CHECK: &str = "#6EE7B7";
-pub const PILL_DONE_FG: &str = "#A7F3D0";
-pub const PILL_ERROR_BG: &str = "#2E121B";
-pub const PILL_ERROR_FG: &str = "#FDA4AF";
-pub const PILL_ERROR_RING: &str = "#F43F5E";
+/// Graphite floating Live Pill palette.
+pub const PILL_SURFACE_TOP: &str = "#222225";
+pub const PILL_SURFACE_BOT: &str = "#161619";
+pub const PILL_BORDER_NEUTRAL: &str = "rgba(255,255,255,0.12)";
+pub const PILL_SHADOW: &str = "0 10px 28px rgba(0,0,0,0.48)";
+pub const PILL_WAVE_QUIET: &str = "rgba(255,255,255,0.28)";
+pub const PILL_WAVE_SIDE: &str = "rgba(255,255,255,0.68)";
+pub const PILL_WAVE_PEAK: &str = "#F5F5F7";
+pub const PILL_TIMER_FG: &str = "#8E8E93";

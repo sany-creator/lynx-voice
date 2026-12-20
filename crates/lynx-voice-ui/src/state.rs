@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use lynx_dioxus::prelude::*;
 use lynx_host::WindowHandle;
@@ -10,6 +10,7 @@ use lynx_host::WindowHandle;
 use crate::model::{AppState, PillAction, REPLAY_2WAV_STEPS, VoiceState};
 
 const WAVE_TICK_MS: u64 = 180;
+const PILL_ANIM_TICK_MS: u64 = 16;
 
 static INITIAL_STATE: OnceLock<AppState> = OnceLock::new();
 static AUTO_REPLAY: OnceLock<bool> = OnceLock::new();
@@ -59,6 +60,7 @@ pub fn handle_pill_action(action: PillAction, bridge: LynxBridge) {
             s.hide_gen = s.hide_gen.wrapping_add(1);
             drop(s);
             set_pill_visible(true);
+            ensure_pill_anim_ticker(bridge);
         }
         PillAction::HideNow => {
             let mut s = APP_STATE.write();
@@ -115,6 +117,61 @@ pub fn dismiss_pill_error() {
         s.vad_active = false;
     }
     set_pill_visible(false);
+}
+
+/// Drives smooth 60fps breathing-dot and waveform interpolation while actively listening.
+/// Stops automatically (0% CPU) as soon as the pill hides or leaves Listening/Streaming.
+///
+/// Both `ensure_pill_anim_ticker` and the posted tick closure execute on LynxEngine's
+/// single TASM thread, so `APP_STATE.anim_running` is completely race-free.
+pub fn ensure_pill_anim_ticker(bridge: LynxBridge) {
+    {
+        let mut s = APP_STATE.write();
+        if s.anim_running
+            || !matches!(s.voice_state, VoiceState::Listening | VoiceState::Streaming)
+        {
+            return;
+        }
+        s.anim_running = true;
+    }
+
+    let spawn_res = std::thread::Builder::new()
+        .name("lynx-voice-anim".to_owned())
+        .spawn(move || {
+            let started = Instant::now();
+            let mut last = started;
+            loop {
+                std::thread::sleep(Duration::from_millis(PILL_ANIM_TICK_MS));
+                let now = Instant::now();
+                let elapsed_secs = now.duration_since(started).as_secs_f32();
+                let dt_secs = now.duration_since(last).as_secs_f32();
+                last = now;
+
+                let (tx, rx) = std::sync::mpsc::channel();
+                let posted = bridge.post_with_context(move |_ctx, handler| {
+                    handler.in_root_scope(move || {
+                        let mut s = APP_STATE.write();
+                        let alive = matches!(
+                            s.voice_state,
+                            VoiceState::Listening | VoiceState::Streaming
+                        );
+                        if alive {
+                            s.step_pill_animation(elapsed_secs, dt_secs);
+                        } else {
+                            s.anim_running = false;
+                        }
+                        let _ = tx.send(alive);
+                    });
+                    Ok(())
+                });
+                if posted.is_err() || !matches!(rx.recv(), Ok(true)) {
+                    break;
+                }
+            }
+        });
+    if spawn_res.is_err() {
+        APP_STATE.write().anim_running = false;
+    }
 }
 
 /// Cycles the 3-dot wave loader every `180ms` while in `Correcting` (`Recognizing`).

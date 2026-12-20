@@ -3,11 +3,6 @@
 use std::path::PathBuf;
 
 use crate::ipc::{DaemonEvent, WAVE_BAR_COUNT, WaveformFilter, human_error_message, map_engine_tag};
-use crate::theme::{
-    ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_AMBER_SOFT, ACCENT_CRIMSON, ACCENT_CRIMSON_BG,
-    ACCENT_CRIMSON_SOFT, ACCENT_CYAN, ACCENT_CYAN_BG, ACCENT_CYAN_SOFT, ACCENT_EMERALD,
-    ACCENT_EMERALD_BG, ACCENT_EMERALD_SOFT, ACCENT_SLATE, SURFACE_ELEVATED, TEXT_MUTED,
-};
 
 /// Window visibility side-effect requested by a live state transition in Pill mode.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -30,9 +25,16 @@ pub fn format_elapsed(ms: u32) -> String {
 }
 
 /// Maps normalized waveform level (`0..=100`) to pill bar height (`4..=20` px).
+#[cfg(test)]
 pub fn bar_height_px(level: u8) -> u32 {
     let clamped = (level as f32).clamp(0.0, 100.0);
     (4.0 + (clamped / 100.0) * 16.0).round().clamp(4.0, 20.0) as u32
+}
+
+/// Maps continuous waveform level (`0.0..=100.0`) to smooth sub-pixel bar height (`4.0..=20.0` px).
+pub fn bar_height_px_f32(level: f32) -> f32 {
+    let clamped = level.clamp(0.0, 100.0);
+    (4.0 + (clamped / 100.0) * 16.0).clamp(4.0, 20.0)
 }
 
 /// Computes opacity (`0.30..=1.0`) for dot `idx` in the 3-dot wave loader.
@@ -63,16 +65,8 @@ pub enum VoiceState {
     Error,
 }
 
+#[allow(dead_code)]
 impl VoiceState {
-    pub const ALL: [Self; 6] = [
-        Self::Idle,
-        Self::Listening,
-        Self::Streaming,
-        Self::Correcting,
-        Self::Done,
-        Self::Error,
-    ];
-
     pub const fn as_arg(self) -> &'static str {
         match self {
             Self::Idle => "idle",
@@ -81,61 +75,6 @@ impl VoiceState {
             Self::Correcting => "correcting",
             Self::Done => "done",
             Self::Error => "error",
-        }
-    }
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Idle => "待命",
-            Self::Listening => "聆听中",
-            Self::Streaming => "聆听中",
-            Self::Correcting => "处理中",
-            Self::Done => "已输入",
-            Self::Error => "识别失败",
-        }
-    }
-
-    pub const fn short_label(self) -> &'static str {
-        match self {
-            Self::Idle => "待命",
-            Self::Listening => "收音",
-            Self::Streaming => "流式",
-            Self::Correcting => "处理",
-            Self::Done => "完成",
-            Self::Error => "异常",
-        }
-    }
-
-    pub const fn accent(self) -> &'static str {
-        match self {
-            Self::Idle => ACCENT_SLATE,
-            Self::Listening => ACCENT_EMERALD,
-            Self::Streaming => ACCENT_CYAN,
-            Self::Correcting => ACCENT_AMBER,
-            Self::Done => ACCENT_EMERALD,
-            Self::Error => ACCENT_CRIMSON,
-        }
-    }
-
-    pub const fn badge_bg(self) -> &'static str {
-        match self {
-            Self::Idle => SURFACE_ELEVATED,
-            Self::Listening => ACCENT_EMERALD_BG,
-            Self::Streaming => ACCENT_CYAN_BG,
-            Self::Correcting => ACCENT_AMBER_BG,
-            Self::Done => ACCENT_EMERALD_BG,
-            Self::Error => ACCENT_CRIMSON_BG,
-        }
-    }
-
-    pub const fn badge_fg(self) -> &'static str {
-        match self {
-            Self::Idle => TEXT_MUTED,
-            Self::Listening => ACCENT_EMERALD_SOFT,
-            Self::Streaming => ACCENT_CYAN_SOFT,
-            Self::Correcting => ACCENT_AMBER_SOFT,
-            Self::Done => ACCENT_EMERALD_SOFT,
-            Self::Error => ACCENT_CRIMSON_SOFT,
         }
     }
 }
@@ -148,6 +87,7 @@ pub enum AsrEngine {
     Hybrid,
 }
 
+#[allow(dead_code)]
 impl AsrEngine {
     pub const ALL: [Self; 3] = [Self::DoubaoLongConn, Self::LocalXAsr960, Self::Hybrid];
 
@@ -217,34 +157,37 @@ impl AsrEngine {
     }
 }
 
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum CommitStrategy {
     #[default]
+    Fcitx5Bridge,
     ClipboardPaste,
     Wtype,
-    Fcitx5Bridge,
 }
 
+#[allow(dead_code)]
 impl CommitStrategy {
-    pub const ALL: [Self; 3] = [Self::ClipboardPaste, Self::Wtype, Self::Fcitx5Bridge];
+    pub const ALL: [Self; 3] = [Self::Fcitx5Bridge, Self::ClipboardPaste, Self::Wtype];
 
     pub const fn label(self) -> &'static str {
         match self {
+            Self::Fcitx5Bridge => "Fcitx5 原生桥接",
             Self::ClipboardPaste => "剪贴板 + 粘贴",
             Self::Wtype => "wtype",
-            Self::Fcitx5Bridge => "Fcitx5 桥接规划",
         }
     }
 
     pub const fn subtitle(self) -> &'static str {
         match self {
+            Self::Fcitx5Bridge => "fcitx5-lynxvoice · 按住 F8 · 光标处 Preedit",
             Self::ClipboardPaste => "wl-copy + Ctrl+V · 兼容 Electron 与终端",
             Self::Wtype => "Wayland 虚拟键盘 · 无剪贴板污染",
-            Self::Fcitx5Bridge => "Roadmap · 原生 Preedit 候选与撤回",
         }
     }
 }
 
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug)]
 pub struct LatencyBudget {
     pub cold_label: &'static str,
@@ -259,6 +202,7 @@ pub struct LatencyBudget {
     pub note: &'static str,
 }
 
+#[allow(dead_code)]
 impl LatencyBudget {
     pub const fn total_ms(self) -> u32 {
         self.cold_start_ms + self.ttfp_ms + self.jitter_ms + self.tail_ms
@@ -439,8 +383,10 @@ pub struct AppState {
     pub ttfp_ms: u32,
     pub tail_ms: u32,
     pub levels: [u8; WAVE_BAR_COUNT],
+    pub display_levels: [f32; WAVE_BAR_COUNT],
     pub vad_active: bool,
     pub breath_tick: u32,
+    pub breath_phase: f32,
     pub wave_phase: u8,
     pub active_session_id: Option<String>,
     pub session_start_ts_us: Option<u64>,
@@ -449,6 +395,7 @@ pub struct AppState {
     pub replay_gen: u64,
     pub hide_gen: u64,
     pub wave_gen: u64,
+    pub anim_running: bool,
     pub waveform: WaveformFilter,
     pub history: Vec<UtteranceRecord>,
 }
@@ -468,7 +415,7 @@ impl AppState {
             voice_state,
             engine: AsrEngine::DoubaoLongConn,
             engine_tag_override: None,
-            commit_strategy: CommitStrategy::ClipboardPaste,
+            commit_strategy: CommitStrategy::default(),
             committed_text: String::new(),
             partial_text: String::new(),
             badge_text: String::new(),
@@ -477,8 +424,10 @@ impl AppState {
             ttfp_ms: 794,
             tail_ms: 382,
             levels: [0; WAVE_BAR_COUNT],
+            display_levels: [0.0; WAVE_BAR_COUNT],
             vad_active: false,
             breath_tick: 0,
+            breath_phase: 0.5,
             wave_phase: 1,
             active_session_id: None,
             session_start_ts_us: None,
@@ -487,6 +436,7 @@ impl AppState {
             replay_gen: 0,
             hide_gen: 0,
             wave_gen: 0,
+            anim_running: false,
             waveform: WaveformFilter::new(),
             history: seed_history(),
         };
@@ -502,7 +452,7 @@ impl AppState {
             VoiceState::Idle => {
                 self.committed_text.clear();
                 self.partial_text.clear();
-                self.badge_text = "Alt+Space".to_owned();
+                self.badge_text.clear();
                 self.error_message.clear();
                 self.elapsed_ms = 0;
                 self.levels = [0; WAVE_BAR_COUNT];
@@ -517,8 +467,10 @@ impl AppState {
                 self.error_message.clear();
                 self.elapsed_ms = 4000;
                 self.levels = [28, 56, 82, 96, 82, 56, 28];
+                self.display_levels = self.levels.map(|v| v as f32);
                 self.vad_active = true;
                 self.breath_tick = 2;
+                self.breath_phase = 0.72;
             }
             VoiceState::Streaming => {
                 self.committed_text = "这个是频繁的啊，".to_owned();
@@ -528,8 +480,10 @@ impl AppState {
                 self.elapsed_ms = 4000;
                 self.ttfp_ms = 794;
                 self.levels = [32, 62, 86, 100, 86, 62, 32];
+                self.display_levels = self.levels.map(|v| v as f32);
                 self.vad_active = true;
                 self.breath_tick = 4;
+                self.breath_phase = 0.85;
             }
             VoiceState::Correcting => {
                 self.committed_text = "这个是频繁的啊，不认识记下来，".to_owned();
@@ -621,6 +575,33 @@ impl AppState {
         }
     }
 
+    /// Advances the continuous 60fps pill breathing dot and interpolated waveform bars.
+    pub fn step_pill_animation(&mut self, elapsed_secs: f32, dt_secs: f32) {
+        let dt = dt_secs.clamp(0.001, 0.10);
+        // Smooth 1.6s cosine breathing cycle independent of IPC audio chunk cadence.
+        self.breath_phase = 0.5 - 0.5 * (elapsed_secs * std::f32::consts::TAU / 1.6).cos();
+
+        let attack_alpha = 1.0 - (-dt / 0.036).exp();
+        let release_alpha = 1.0 - (-dt / 0.095).exp();
+        for i in 0..WAVE_BAR_COUNT {
+            let mut target = self.levels[i] as f32;
+            if !self.vad_active && target < 6.0 {
+                // Gentle quiet micro-ripple so the listening capsule feels alive at 60fps.
+                let phase = elapsed_secs * 3.4 - (i as f32 - 3.0).abs() * 0.55;
+                let ripple = 0.5 + 0.5 * phase.sin();
+                let center_weight = 1.0 - (i as f32 - 3.0).abs() * 0.22;
+                target = target.max(ripple * 7.5 * center_weight);
+            }
+            let cur = self.display_levels[i];
+            let alpha = if target > cur {
+                attack_alpha
+            } else {
+                release_alpha
+            };
+            self.display_levels[i] = (cur + (target - cur) * alpha).clamp(0.0, 100.0);
+        }
+    }
+
     pub fn apply_daemon_event(&mut self, ev: DaemonEvent) -> PillAction {
         self.replay_active = false;
         match ev {
@@ -641,6 +622,7 @@ impl AppState {
                     self.vad_active = false;
                     self.waveform.reset();
                     self.levels = [0; WAVE_BAR_COUNT];
+                    self.display_levels = [0.0; WAVE_BAR_COUNT];
                 }
                 if state == VoiceState::Idle {
                     if matches!(self.voice_state, VoiceState::Done | VoiceState::Error) {
@@ -651,7 +633,8 @@ impl AppState {
                     self.vad_active = false;
                     self.waveform.reset();
                     self.levels = [0; WAVE_BAR_COUNT];
-                    self.badge_text = "Alt+Space".to_owned();
+                    self.display_levels = [0.0; WAVE_BAR_COUNT];
+                    self.badge_text.clear();
                     return PillAction::HideNow;
                 }
                 match state {
@@ -774,11 +757,12 @@ impl AppState {
                 self.vad_active = false;
                 self.waveform.reset();
                 self.levels = [0; WAVE_BAR_COUNT];
+                self.display_levels = [0.0; WAVE_BAR_COUNT];
 
                 if text.trim().is_empty() {
                     self.committed_text.clear();
                     self.voice_state = VoiceState::Idle;
-                    self.badge_text = "Alt+Space".to_owned();
+                    self.badge_text.clear();
                     return PillAction::HideNow;
                 }
 
@@ -797,8 +781,8 @@ impl AppState {
                             pass_label: format!("{pass}-pass"),
                         },
                     );
-                    if self.history.len() > 6 {
-                        self.history.truncate(6);
+                    if self.history.len() > 20 {
+                        self.history.truncate(20);
                     }
                 }
                 PillAction::HideNow
@@ -833,49 +817,38 @@ impl AppState {
                     PillAction::None
                 }
             }
+            DaemonEvent::History { items } => {
+                let mut merged = Vec::with_capacity(items.len() + self.history.len());
+                for existing in &self.history {
+                    if !items.iter().any(|(id, _)| id == &existing.id) {
+                        merged.push(existing.clone());
+                    }
+                }
+                for (id, text) in items {
+                    if let Some(existing) = self.history.iter().find(|r| r.id == id) {
+                        merged.push(existing.clone());
+                    } else {
+                        merged.push(UtteranceRecord {
+                            id,
+                            time_label: "本次".to_owned(),
+                            text,
+                            engine: self.engine,
+                            ttfp_ms: 0,
+                            tail_ms: 0,
+                            pass_label: String::new(),
+                        });
+                    }
+                }
+                merged.truncate(20);
+                self.history = merged;
+                PillAction::None
+            }
         }
     }
 }
 
 fn seed_history() -> Vec<UtteranceRecord> {
-    vec![
-        UtteranceRecord {
-            id: "rec-2".to_owned(),
-            time_label: "2.wav".to_owned(),
-            text: DONE_TRANSCRIPT_2WAV.to_owned(),
-            engine: AsrEngine::DoubaoLongConn,
-            ttfp_ms: 794,
-            tail_ms: 382,
-            pass_label: "2-pass".to_owned(),
-        },
-        UtteranceRecord {
-            id: "rec-0".to_owned(),
-            time_label: "0.wav".to_owned(),
-            text: "昨天是 Monday，Today is 礼拜二，The day after tomorrow 是星期三。".to_owned(),
-            engine: AsrEngine::DoubaoLongConn,
-            ttfp_ms: 773,
-            tail_ms: 361,
-            pass_label: "2-pass".to_owned(),
-        },
-        UtteranceRecord {
-            id: "rec-1".to_owned(),
-            time_label: "1.wav".to_owned(),
-            text: "这是第一种，第二种叫与 Always Always 什么意思啊？".to_owned(),
-            engine: AsrEngine::DoubaoLongConn,
-            ttfp_ms: 675,
-            tail_ms: 309,
-            pass_label: "2-pass".to_owned(),
-        },
-        UtteranceRecord {
-            id: "rec-3".to_owned(),
-            time_label: "3.wav".to_owned(),
-            text: "第一句是个什么时态？加了 es 是一般现在时，对，我们把它时态写上。".to_owned(),
-            engine: AsrEngine::DoubaoLongConn,
-            ttfp_ms: 725,
-            tail_ms: 409,
-            pass_label: "2-pass".to_owned(),
-        },
-    ]
+    Vec::new()
 }
 
 #[derive(Clone, Debug)]
@@ -934,7 +907,7 @@ impl CliConfig {
                     if let Some(val) = iter.next() {
                         mode = match val.as_str() {
                             "pill" => ViewMode::Pill,
-                            "dashboard" => ViewMode::Dashboard,
+                            "dashboard" | "settings" => ViewMode::Dashboard,
                             other => {
                                 eprintln!("[lynx-voice-ui] unknown --mode `{other}`, using dashboard");
                                 ViewMode::Dashboard
@@ -1195,6 +1168,37 @@ mod tests {
     }
 
     #[test]
+    fn history_event_hydrates_and_deduplicates_without_showing_pill() {
+        let mut s = AppState::for_state(ViewMode::Dashboard, VoiceState::Idle);
+        let live = s.apply_daemon_event(DaemonEvent::Final {
+            session_id: "s3".to_owned(),
+            engine: "cloud".to_owned(),
+            pass: 1,
+            text: "最新一句".to_owned(),
+            cold_start_ms: 0,
+            ttfp_ms: 210,
+            end_to_final_ms: 90,
+            audio_dur_ms: 800,
+            ts_us: 3000,
+        });
+        assert_eq!(live, PillAction::HideNow);
+
+        let action = s.apply_daemon_event(DaemonEvent::History {
+            items: vec![
+                ("s2".to_owned(), "第二句".to_owned()),
+                ("s1".to_owned(), "第一句".to_owned()),
+                ("s3".to_owned(), "最新一句".to_owned()),
+            ],
+        });
+        assert_eq!(action, PillAction::None);
+        let ids: Vec<&str> = s.history.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, vec!["s2", "s1", "s3"]);
+        // Live metadata for s3 is preserved when deduplicating.
+        assert_eq!(s.history[2].ttfp_ms, 210);
+        assert_eq!(s.history[0].time_label, "本次");
+    }
+
+    #[test]
     fn formatting_and_waveform_helpers() {
         assert_eq!(format_elapsed(0), "0:00");
         assert_eq!(format_elapsed(4_200), "0:04");
@@ -1203,6 +1207,22 @@ mod tests {
         assert_eq!(bar_height_px(100), 20);
         assert!((dot_opacity(1, 1) - 1.0).abs() < f32::EPSILON);
         assert!(dot_opacity(1, 0) < 1.0);
+    }
+
+    #[test]
+    fn pill_animation_interpolates_breath_and_bars_smoothly() {
+        let mut s = AppState::for_state(ViewMode::Pill, VoiceState::Listening);
+        s.levels = [0, 20, 60, 100, 60, 20, 0];
+        s.display_levels = [0.0; WAVE_BAR_COUNT];
+        s.step_pill_animation(0.0, 0.016);
+        assert!(s.breath_phase < 0.01);
+        let first_center = s.display_levels[3];
+        assert!(first_center > 10.0 && first_center < 60.0);
+
+        s.step_pill_animation(0.8, 0.016);
+        assert!(s.breath_phase > 0.99);
+        assert!(s.display_levels[3] > first_center);
+        assert!((bar_height_px_f32(50.0) - 12.0).abs() < 0.01);
     }
 
     #[test]

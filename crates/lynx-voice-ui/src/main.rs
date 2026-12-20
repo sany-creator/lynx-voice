@@ -1,24 +1,26 @@
 #![forbid(unsafe_code)]
 
-mod dashboard;
+mod config;
 mod ipc;
 mod model;
 mod pill;
+mod settings;
+mod single_instance;
 mod state;
 mod theme;
 
 use lynx_dioxus::prelude::*;
 use lynx_host::{OverlayAnchor, WindowConfig};
 
-use crate::dashboard::DashboardWindow;
 use crate::ipc::start_ipc_listener;
-use crate::model::{AppState, CliConfig, ViewMode, VoiceState};
+use crate::model::{AppState, CliConfig, ViewMode, VoiceState, default_ipc_socket_path};
 use crate::pill::PillWindow;
+use crate::settings::SettingsWindow;
 use crate::state::{
     APP_STATE, auto_replay_requested, init_runtime_state, ipc_socket_path, set_window_handle,
     start_replay,
 };
-use crate::theme::BACKDROP_ARGB;
+use crate::theme::CANVAS_ARGB;
 
 #[component]
 fn App() -> Element {
@@ -39,12 +41,25 @@ fn App() -> Element {
     let mode = APP_STATE.read().view_mode;
     match mode {
         ViewMode::Pill => rsx! { PillWindow {} },
-        ViewMode::Dashboard => rsx! { DashboardWindow {} },
+        ViewMode::Dashboard => rsx! { SettingsWindow {} },
     }
 }
 
 fn main() {
     let cfg = CliConfig::parse_from_args(std::env::args().skip(1));
+    let _settings_guard = if cfg.mode == ViewMode::Dashboard {
+        let service_socket = cfg
+            .ipc_socket
+            .clone()
+            .unwrap_or_else(default_ipc_socket_path);
+        match single_instance::try_acquire(&service_socket) {
+            Some(guard) => Some(guard),
+            None => return,
+        }
+    } else {
+        None
+    };
+
     let mut initial = AppState::for_state(cfg.mode, cfg.initial_state);
     initial.transparent = cfg.transparent && cfg.mode == ViewMode::Pill;
     initial.soft_shadow = cfg.soft_shadow;
@@ -54,7 +69,7 @@ fn main() {
         ViewMode::Pill => {
             let win = if cfg.transparent {
                 WindowConfig::default()
-                    .with_title("LynxVoice Pill")
+                    .with_title("LynxVoice")
                     .with_size(340.0, 104.0)
                     .with_resizable(false)
                     .with_decorations(false)
@@ -64,10 +79,10 @@ fn main() {
                     .with_background_color(0x0000_0000)
             } else {
                 WindowConfig::default()
-                    .with_title("LynxVoice Pill")
+                    .with_title("LynxVoice")
                     .with_size(340.0, 104.0)
                     .with_resizable(false)
-                    .with_background_color(BACKDROP_ARGB)
+                    .with_background_color(CANVAS_ARGB)
             };
 
             let start_hidden = !cfg.simulate_replay && cfg.initial_state == VoiceState::Idle;
@@ -85,10 +100,10 @@ fn main() {
         }
         ViewMode::Dashboard => {
             let win = WindowConfig::default()
-                .with_title("LynxVoice 控制台")
-                .with_size(720.0, 648.0)
-                .with_min_size(680.0, 620.0)
-                .with_background_color(BACKDROP_ARGB);
+                .with_title("LynxVoice")
+                .with_size(440.0, 520.0)
+                .with_min_size(420.0, 480.0)
+                .with_background_color(CANVAS_ARGB);
             lynx_host::run_window(win, DioxusApp::new(App));
         }
     }

@@ -1,18 +1,20 @@
-//! Calm, product-grade floating stadium voice pill (`340×104` transparent canvas).
+//! Quiet, graphite floating stadium voice pill (`340×104` transparent canvas).
+//!
+//! Design system v2: pure neutral graphite surface (`#222225 → #161619`),
+//! subtle `1px rgba(255,255,255,0.12)` glass edge, soft breathing system-red
+//! indicator dot (`#FF453A`), and delicate `2px` silver-white 7-bar waveform.
 //!
 //! `font_family` is declared once at the root container rather than repeated on
 //! child nodes to avoid redundant Skia font-manager lookups on Linux.
 
 use lynx_dioxus::prelude::*;
 
-use crate::model::{AppState, VoiceState, bar_height_px, dot_opacity, format_elapsed};
+use crate::model::{AppState, VoiceState, bar_height_px_f32, dot_opacity, format_elapsed};
 use crate::state::{APP_STATE, dismiss_pill_error};
 use crate::theme::{
-    ACCENT_AMBER, ACCENT_SLATE, BACKDROP_HEX, FONT_FAMILY, PILL_BORDER_DONE, PILL_BORDER_ERROR,
-    PILL_BORDER_IDLE, PILL_BORDER_LISTENING, PILL_BORDER_RECOGNIZING, PILL_DONE_BG,
-    PILL_DONE_CHECK, PILL_DONE_FG, PILL_ERROR_BG, PILL_ERROR_FG, PILL_ERROR_RING, PILL_LABEL_CALM,
-    PILL_SHADOW, PILL_SURFACE_BOT, PILL_SURFACE_TOP, PILL_TIMER_FG, PILL_WAVE_ACTIVE,
-    PILL_WAVE_PEAK, PILL_WAVE_QUIET,
+    CANVAS_BG, FONT_FAMILY, PILL_BORDER_NEUTRAL, PILL_SHADOW, PILL_SURFACE_BOT, PILL_SURFACE_TOP,
+    PILL_TIMER_FG, PILL_WAVE_PEAK, PILL_WAVE_QUIET, PILL_WAVE_SIDE, SEMANTIC_ERROR,
+    SEMANTIC_ERROR_BG, SEMANTIC_ERROR_BORDER, TEXT_PRIMARY, TEXT_SECONDARY, TEXT_TERTIARY,
 };
 
 /// Standalone Overlay Pill root page for `--mode pill`.
@@ -22,7 +24,7 @@ pub fn PillWindow() -> Element {
     let root_bg = if state.transparent {
         "transparent"
     } else {
-        BACKDROP_HEX
+        CANVAS_BG
     };
 
     // Zero startup flash: render an empty transparent canvas while Idle.
@@ -55,7 +57,7 @@ pub fn PillWindow() -> Element {
     }
 }
 
-/// Reusable stadium capsule rendered standalone in Pill mode or centered in Dashboard preview.
+/// Reusable stadium capsule rendered standalone in Pill mode.
 #[component]
 pub fn OverlayPillCard(state: AppState, embedded: bool) -> Element {
     let vs = state.voice_state;
@@ -69,13 +71,13 @@ pub fn OverlayPillCard(state: AppState, embedded: bool) -> Element {
     match vs {
         VoiceState::Idle => rsx! {
             div {
-                width: "168px",
-                height: "40px",
-                border_radius: "20px",
+                width: "164px",
+                height: "38px",
+                border_radius: "19px",
                 background_image: "{surface_bg}",
                 border_width: "1px",
                 border_style: "solid",
-                border_color: "{PILL_BORDER_IDLE}",
+                border_color: "{PILL_BORDER_NEUTRAL}",
                 box_shadow: "{box_shadow}",
                 padding_left: "14px",
                 padding_right: "14px",
@@ -88,12 +90,12 @@ pub fn OverlayPillCard(state: AppState, embedded: bool) -> Element {
                     width: "7px",
                     height: "7px",
                     border_radius: "3.5px",
-                    background_color: "{ACCENT_SLATE}",
+                    background_color: "{TEXT_TERTIARY}",
                     margin_right: "8px",
                 }
                 span {
                     font_size: "12px",
-                    color: "{PILL_TIMER_FG}",
+                    color: "{TEXT_SECONDARY}",
                     "待命"
                 }
             }
@@ -102,13 +104,13 @@ pub fn OverlayPillCard(state: AppState, embedded: bool) -> Element {
             let timer_text = format_elapsed(state.elapsed_ms);
             rsx! {
                 div {
-                    width: "168px",
-                    height: "40px",
-                    border_radius: "20px",
+                    width: "164px",
+                    height: "38px",
+                    border_radius: "19px",
                     background_image: "{surface_bg}",
                     border_width: "1px",
                     border_style: "solid",
-                    border_color: "{PILL_BORDER_LISTENING}",
+                    border_color: "{PILL_BORDER_NEUTRAL}",
                     box_shadow: "{box_shadow}",
                     padding_left: "14px",
                     padding_right: "14px",
@@ -117,10 +119,10 @@ pub fn OverlayPillCard(state: AppState, embedded: bool) -> Element {
                     align_items: "center",
                     justify_content: "space-between",
 
-                    RecDotHalo { tick: state.breath_tick, vad: state.vad_active }
-                    Waveform7 { levels: state.levels, vad: state.vad_active }
+                    RecDotHalo { breath: state.breath_phase, vad: state.vad_active }
+                    Waveform7 { levels: state.display_levels, vad: state.vad_active }
                     span {
-                        width: "36px",
+                        width: "34px",
                         text_align: "right",
                         font_size: "11px",
                         color: "{PILL_TIMER_FG}",
@@ -132,13 +134,13 @@ pub fn OverlayPillCard(state: AppState, embedded: bool) -> Element {
         }
         VoiceState::Correcting => rsx! {
             div {
-                width: "168px",
-                height: "40px",
-                border_radius: "20px",
+                width: "164px",
+                height: "38px",
+                border_radius: "19px",
                 background_image: "{surface_bg}",
                 border_width: "1px",
                 border_style: "solid",
-                border_color: "{PILL_BORDER_RECOGNIZING}",
+                border_color: "{PILL_BORDER_NEUTRAL}",
                 box_shadow: "{box_shadow}",
                 padding_left: "14px",
                 padding_right: "14px",
@@ -150,7 +152,7 @@ pub fn OverlayPillCard(state: AppState, embedded: bool) -> Element {
                 WaveDotsLoader { phase: state.wave_phase }
                 span {
                     font_size: "12px",
-                    color: "{PILL_LABEL_CALM}",
+                    color: "{TEXT_SECONDARY}",
                     margin_left: "9px",
                     "处理中"
                 }
@@ -158,13 +160,13 @@ pub fn OverlayPillCard(state: AppState, embedded: bool) -> Element {
         },
         VoiceState::Done => rsx! {
             div {
-                width: "168px",
-                height: "40px",
-                border_radius: "20px",
+                width: "164px",
+                height: "38px",
+                border_radius: "19px",
                 background_image: "{surface_bg}",
                 border_width: "1px",
                 border_style: "solid",
-                border_color: "{PILL_BORDER_DONE}",
+                border_color: "{PILL_BORDER_NEUTRAL}",
                 box_shadow: "{box_shadow}",
                 padding_left: "14px",
                 padding_right: "14px",
@@ -176,8 +178,7 @@ pub fn OverlayPillCard(state: AppState, embedded: bool) -> Element {
                 CheckBadge {}
                 span {
                     font_size: "12px",
-                    font_weight: "bold",
-                    color: "{PILL_DONE_FG}",
+                    color: "{TEXT_PRIMARY}",
                     margin_left: "8px",
                     "已输入"
                 }
@@ -191,14 +192,14 @@ pub fn OverlayPillCard(state: AppState, embedded: bool) -> Element {
             };
             rsx! {
                 div {
-                    min_width: "196px",
-                    max_width: "256px",
-                    height: "40px",
-                    border_radius: "20px",
+                    min_width: "188px",
+                    max_width: "260px",
+                    height: "38px",
+                    border_radius: "19px",
                     background_image: "{surface_bg}",
                     border_width: "1px",
                     border_style: "solid",
-                    border_color: "{PILL_BORDER_ERROR}",
+                    border_color: "{SEMANTIC_ERROR_BORDER}",
                     box_shadow: "{box_shadow}",
                     padding_left: "14px",
                     padding_right: "14px",
@@ -215,7 +216,7 @@ pub fn OverlayPillCard(state: AppState, embedded: bool) -> Element {
                     ErrorBadge {}
                     span {
                         font_size: "12px",
-                        color: "{PILL_ERROR_FG}",
+                        color: "{TEXT_PRIMARY}",
                         margin_left: "8px",
                         white_space: "nowrap",
                         overflow: "hidden",
@@ -228,23 +229,20 @@ pub fn OverlayPillCard(state: AppState, embedded: bool) -> Element {
 }
 
 #[component]
-fn RecDotHalo(tick: u32, vad: bool) -> Element {
+fn RecDotHalo(breath: f32, vad: bool) -> Element {
+    let p = breath.clamp(0.0, 1.0);
     let halo_alpha = if vad {
-        match tick % 4 {
-            0 => "0.18",
-            1 => "0.28",
-            2 => "0.36",
-            _ => "0.24",
-        }
+        0.14 + p * 0.14
     } else {
-        match tick % 4 {
-            0 => "0.12",
-            1 => "0.18",
-            2 => "0.22",
-            _ => "0.16",
-        }
+        0.08 + p * 0.12
     };
-    let halo_bg = format!("rgba(16,185,129,{halo_alpha})");
+    let dot_alpha = if vad {
+        0.84 + p * 0.16
+    } else {
+        0.74 + p * 0.22
+    };
+    let halo_bg = format!("rgba(255,69,58,{halo_alpha:.3})");
+    let dot_bg = format!("rgba(255,69,58,{dot_alpha:.3})");
 
     rsx! {
         div {
@@ -258,20 +256,20 @@ fn RecDotHalo(tick: u32, vad: bool) -> Element {
             flex_shrink: "0",
 
             div {
-                width: "8px",
-                height: "8px",
-                border_radius: "4px",
-                background_color: "{PILL_WAVE_ACTIVE}",
+                width: "7px",
+                height: "7px",
+                border_radius: "3.5px",
+                background_color: "{dot_bg}",
             }
         }
     }
 }
 
 #[component]
-fn Waveform7(levels: [u8; 7], vad: bool) -> Element {
+fn Waveform7(levels: [f32; 7], vad: bool) -> Element {
     rsx! {
         div {
-            width: "45px",
+            width: "38px",
             height: "20px",
             display: "flex",
             flex_direction: "row",
@@ -281,24 +279,23 @@ fn Waveform7(levels: [u8; 7], vad: bool) -> Element {
 
             for (idx, level) in levels.iter().enumerate() {
                 {
-                    let px = bar_height_px(*level);
+                    let px = bar_height_px_f32(*level).min(18.0);
                     let mr = if idx < 6 { "4px" } else { "0px" };
                     let color = if !vad {
                         PILL_WAVE_QUIET
                     } else if (2..=4).contains(&idx) {
                         PILL_WAVE_PEAK
                     } else {
-                        PILL_WAVE_ACTIVE
+                        PILL_WAVE_SIDE
                     };
                     rsx! {
                         div {
                             key: "wbar-{idx}",
-                            width: "3px",
-                            height: "{px}px",
-                            border_radius: "1.5px",
+                            width: "2px",
+                            height: "{px:.2}px",
+                            border_radius: "1px",
                             background_color: "{color}",
                             margin_right: "{mr}",
-                            transition: "height 90ms ease",
                         }
                     }
                 }
@@ -327,7 +324,7 @@ fn WaveDotsLoader(phase: u8) -> Element {
                             width: "5px",
                             height: "5px",
                             border_radius: "2.5px",
-                            background_color: "{ACCENT_AMBER}",
+                            background_color: "{TEXT_PRIMARY}",
                             opacity: "{op:.2}",
                             margin_right: "{mr}",
                         }
@@ -342,31 +339,26 @@ fn WaveDotsLoader(phase: u8) -> Element {
 fn CheckBadge() -> Element {
     rsx! {
         div {
-            width: "20px",
-            height: "20px",
-            border_radius: "10px",
-            background_color: "{PILL_DONE_BG}",
-            border_width: "1.5px",
-            border_style: "solid",
-            border_color: "{PILL_WAVE_ACTIVE}",
+            width: "18px",
+            height: "18px",
+            border_radius: "9px",
+            background_color: "rgba(255,255,255,0.12)",
             display: "flex",
             align_items: "center",
             justify_content: "center",
             flex_shrink: "0",
 
             div {
-                width: "5px",
-                height: "9px",
-                border_top_width: "0px",
-                border_left_width: "0px",
-                border_right_width: "2px",
-                border_right_style: "solid",
-                border_right_color: "{PILL_DONE_CHECK}",
+                width: "8px",
+                height: "4.5px",
+                border_left_width: "2px",
+                border_left_style: "solid",
+                border_left_color: "{TEXT_PRIMARY}",
                 border_bottom_width: "2px",
                 border_bottom_style: "solid",
-                border_bottom_color: "{PILL_DONE_CHECK}",
-                transform: "rotate(42deg)",
-                margin_bottom: "2px",
+                border_bottom_color: "{TEXT_PRIMARY}",
+                transform: "rotate(-45deg)",
+                margin_top: "-2px",
             }
         }
     }
@@ -376,13 +368,10 @@ fn CheckBadge() -> Element {
 fn ErrorBadge() -> Element {
     rsx! {
         div {
-            width: "20px",
-            height: "20px",
-            border_radius: "10px",
-            background_color: "{PILL_ERROR_BG}",
-            border_width: "1.5px",
-            border_style: "solid",
-            border_color: "{PILL_ERROR_RING}",
+            width: "18px",
+            height: "18px",
+            border_radius: "9px",
+            background_color: "{SEMANTIC_ERROR_BG}",
             display: "flex",
             flex_direction: "column",
             align_items: "center",
@@ -391,16 +380,16 @@ fn ErrorBadge() -> Element {
 
             div {
                 width: "2px",
-                height: "7px",
+                height: "6px",
                 border_radius: "1px",
-                background_color: "{PILL_ERROR_FG}",
+                background_color: "{SEMANTIC_ERROR}",
                 margin_bottom: "2px",
             }
             div {
                 width: "2px",
                 height: "2px",
                 border_radius: "1px",
-                background_color: "{PILL_ERROR_FG}",
+                background_color: "{SEMANTIC_ERROR}",
             }
         }
     }

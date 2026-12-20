@@ -22,16 +22,16 @@ pub const WAVE_BAR_COUNT: usize = 7;
 pub const SYM_WINDOW: [f32; WAVE_BAR_COUNT] = [0.42, 0.72, 0.92, 1.00, 0.92, 0.72, 0.42];
 
 /// EMA smoothing factors (previous weight / new weight).
-const EMA_ATTACK_PREV: f32 = 0.65;
-const EMA_ATTACK_NEW: f32 = 0.35;
-const EMA_RELEASE_PREV: f32 = 0.82;
-const EMA_RELEASE_NEW: f32 = 0.18;
+const EMA_ATTACK_PREV: f32 = 0.45;
+const EMA_ATTACK_NEW: f32 = 0.55;
+const EMA_RELEASE_PREV: f32 = 0.72;
+const EMA_RELEASE_NEW: f32 = 0.28;
 
 /// Subtle symmetric delta gain per bar so transient bursts ripple gently.
 const DELTA_MOD: [f32; WAVE_BAR_COUNT] = [0.92, 1.02, 0.96, 1.08, 0.96, 1.02, 0.92];
 
-/// Minimum interval between audio-level UI updates (~24 Hz).
-const AUDIO_LEVEL_THROTTLE: Duration = Duration::from_millis(42);
+/// Minimum interval between audio-level UI updates (~60 Hz).
+const AUDIO_LEVEL_THROTTLE: Duration = Duration::from_millis(16);
 
 /// Stateful symmetric EMA filter producing smooth 7-bar acoustic levels (`0..=100`).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -84,9 +84,10 @@ pub fn human_error_message(code: &str) -> &'static str {
     match c.as_str() {
         "pipewire_start_failed" | "audio_read_error" | "mic_silent_timeout" => "麦克风无响应",
         "cloud_timeout" => "网络识别超时",
-        "daemon_disconnected" => "语音服务已断开",
+        "commit_failed" => "文字输入失败",
+        "daemon_disconnected" => "服务已断开",
         _ if c.starts_with("ws_") || c.starts_with("network_") => "网络识别超时",
-        _ if c.starts_with("xasr_") || c.starts_with("model_") => "语音引擎异常",
+        _ if c.starts_with("xasr_") || c.starts_with("model_") => "本地识别异常",
         _ => "识别失败，请重试",
     }
 }
@@ -131,6 +132,9 @@ pub enum DaemonEvent {
     Status {
         state: VoiceState,
         engine: Option<String>,
+    },
+    History {
+        items: Vec<(String, String)>,
     },
 }
 
@@ -197,7 +201,7 @@ pub fn parse_event_line(line: &str) -> Option<DaemonEvent> {
             let engine = v
                 .get("engine")
                 .and_then(Value::as_str)
-                .unwrap_or("auto")
+                .unwrap_or("doubao")
                 .to_owned();
             let pass = v.get("pass").and_then(Value::as_u64).unwrap_or(1) as u8;
             let text = v.get("text")?.as_str()?.to_owned();
@@ -214,7 +218,7 @@ pub fn parse_event_line(line: &str) -> Option<DaemonEvent> {
             let engine = v
                 .get("engine")
                 .and_then(Value::as_str)
-                .unwrap_or("auto")
+                .unwrap_or("doubao")
                 .to_owned();
             let pass = v.get("pass").and_then(Value::as_u64).unwrap_or(1) as u8;
             let text = v.get("text")?.as_str()?.to_owned();
@@ -277,6 +281,22 @@ pub fn parse_event_line(line: &str) -> Option<DaemonEvent> {
             let engine = v.get("engine").and_then(Value::as_str).map(str::to_owned);
             Some(DaemonEvent::Status { state, engine })
         }
+        "history" => {
+            let arr = v.get("items")?.as_array()?;
+            let items = arr
+                .iter()
+                .filter_map(|it| {
+                    let id = it.get("session_id")?.as_str()?.to_owned();
+                    let text = it.get("text")?.as_str()?.to_owned();
+                    if text.trim().is_empty() {
+                        None
+                    } else {
+                        Some((id, text))
+                    }
+                })
+                .collect();
+            Some(DaemonEvent::History { items })
+        }
         _ => None,
     }
 }
@@ -291,8 +311,8 @@ pub fn start_ipc_listener(socket_path: PathBuf, bridge: LynxBridge) {
                 match UnixStream::connect(&socket_path) {
                     Ok(mut stream) => {
                         backoff_ms = 150;
-                        // Query initial daemon state (harmless if daemon only broadcasts).
-                        let _ = stream.write_all(b"{\"cmd\":\"status\"}\n");
+                        // Query initial daemon state and recent in-memory transcripts.
+                        let _ = stream.write_all(b"{\"cmd\":\"status\"}\n{\"cmd\":\"history\"}\n");
                         let _ = stream.flush();
 
                         let mut reader = BufReader::new(stream);
@@ -458,6 +478,20 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(e, DaemonEvent::Error { .. }));
+
+        let h = parse_event_line(
+            r#"{"ev":"history","items":[{"session_id":"s2","text":"你好","engine":"cloud","ts_us":200},{"session_id":"s1","text":"   ","engine":"xasr","ts_us":100},{"session_id":"s0","text":"世界","engine":"xasr","ts_us":50}],"ts_us":6000}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            h,
+            DaemonEvent::History {
+                items: vec![
+                    ("s2".to_owned(), "你好".to_owned()),
+                    ("s0".to_owned(), "世界".to_owned()),
+                ],
+            }
+        );
     }
 
     #[test]
@@ -497,9 +531,10 @@ mod tests {
         assert_eq!(human_error_message("cloud_timeout"), "网络识别超时");
         assert_eq!(human_error_message("ws_1006"), "网络识别超时");
         assert_eq!(human_error_message("network_reset"), "网络识别超时");
-        assert_eq!(human_error_message("xasr_init_failed"), "语音引擎异常");
-        assert_eq!(human_error_message("model_missing"), "语音引擎异常");
-        assert_eq!(human_error_message("daemon_disconnected"), "语音服务已断开");
+        assert_eq!(human_error_message("xasr_init_failed"), "本地识别异常");
+        assert_eq!(human_error_message("model_missing"), "本地识别异常");
+        assert_eq!(human_error_message("commit_failed"), "文字输入失败");
+        assert_eq!(human_error_message("daemon_disconnected"), "服务已断开");
         assert_eq!(human_error_message("something_else"), "识别失败，请重试");
     }
 }
