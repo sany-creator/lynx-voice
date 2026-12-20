@@ -4,6 +4,9 @@ use std::{
     time::{Duration, Instant},
 };
 use voice_daemon::asr::*;
+use voice_daemon::capture::{
+    is_energy_speech, rms_normalized, Capture, Control, Decision, SessionPolicy, AUDIO_SAMPLE_RATE,
+};
 use voice_daemon::delivery as stats;
 extern "C" {
     fn lv_error() -> u32;
@@ -11,10 +14,10 @@ extern "C" {
     fn control(stop: i32) -> i32;
     fn start_receiver(key: u32) -> i32;
     fn next_press() -> i32;
-    fn mic_open() -> i32;
-    fn mic_read(dst: *mut i16, flush: i32) -> i32;
+    fn mic_open(rate: u32) -> i32;
+    fn mic_read(dst: *mut i16, capacity: usize, flush: i32) -> i32;
     fn mic_close();
-    fn recording(toggle: i32) -> i32;
+    fn recording_control(toggle: i32) -> i32;
     fn publish_key(key: u32) -> i32;
     fn open_settings() -> i32;
     fn settings_requested() -> i32;
@@ -95,7 +98,7 @@ use std::{
 struct Mic;
 impl Mic {
     fn open() -> Result<Self, &'static str> {
-        if unsafe { mic_open() } == 0 {
+        if unsafe { mic_open(AUDIO_SAMPLE_RATE) } == 0 {
             Err("audio_read_error")
         } else {
             Ok(Self)
@@ -187,6 +190,8 @@ fn dictate(
     let output = output::Output::begin().map_err(|_| report_failure(stats::BEGIN_FAILED, 0, 0))?;
     stats::report(stats::INLINE, 0, 0, 0);
     let mic = Mic::open().inspect_err(|_| stats::report(stats::MIC_FAILED, 0, 0, 0))?;
+    let started = Instant::now();
+    let mut capture = Capture::new(SessionPolicy::live(), AUDIO_SAMPLE_RATE);
     ui.seq += 1;
     ui.state("recording");
     let mut updates = 0u32;
@@ -198,34 +203,38 @@ fn dictate(
         .map_err(|e| e.code)?;
     let mut pcm = [0i16; 10240];
     let mut buffered = Vec::with_capacity(4096);
-    let mut active = false;
     loop {
-        let state = unsafe { recording(toggle as i32) };
-        if state == -2 {
-            return Err(report_failure(stats::UPDATE_FAILED, updates, applied));
-        }
-        if state < 0 {
-            stats::report(stats::CANCELLED, updates, applied, 0);
-            ui.state("idle");
-            return Ok(());
-        }
-        let n = unsafe { mic_read(pcm.as_mut_ptr(), (state == 0) as i32) };
+        let control = match unsafe { recording_control(toggle as i32) } {
+            -2 => return Err(report_failure(stats::UPDATE_FAILED, updates, applied)),
+            1 => Control::Continue,
+            0 => Control::Stop,
+            _ => Control::Cancel,
+        };
+        let flush = match capture.poll(control, started.elapsed()) {
+            Decision::Read => false,
+            Decision::Stopped | Decision::Limit => true,
+            Decision::Cancelled | Decision::TooShort => {
+                stats::report(stats::CANCELLED, updates, applied, 0);
+                ui.state("idle");
+                return Ok(());
+            }
+            Decision::NoAudio => {
+                stats::report(stats::MIC_FAILED, updates, applied, 0);
+                return Err("mic_silent_timeout");
+            }
+        };
+        let n = unsafe { mic_read(pcm.as_mut_ptr(), pcm.len(), flush as i32) };
         if n < 0 {
             stats::report(stats::MIC_FAILED, updates, applied, 0);
             return Err("audio_read_error");
         }
         if n > 0 {
             let chunk = &pcm[..n as usize];
-            let rms = (chunk
-                .iter()
-                .map(|&v| (v as f32 / 32768.).powi(2))
-                .sum::<f32>()
-                / n as f32)
-                .sqrt();
-            ui.send(json!({"ev":"audio_level","rms":rms,"vad":rms>0.008}));
+            capture.record(chunk.len());
+            let rms = rms_normalized(chunk);
+            ui.send(json!({"ev":"audio_level","rms":rms,"vad":is_energy_speech(rms)}));
             buffered.extend_from_slice(chunk);
-            if buffered.len() >= 3200 || active || state == 0 {
-                active = true;
+            if capture.minimum_reached() {
                 let results = engine
                     .push_pcm(&buffered)
                     .inspect_err(|e| {
@@ -252,8 +261,11 @@ fn dictate(
                 }
             }
         }
-        if state == 0 {
+        if flush {
             break;
+        }
+        if n == 0 {
+            std::thread::sleep(Duration::from_millis(6));
         }
     }
     drop(mic);

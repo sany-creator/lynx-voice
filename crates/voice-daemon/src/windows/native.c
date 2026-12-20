@@ -58,7 +58,7 @@ static HWND focused(HWND w) {
     return tid && GetGUIThreadInfo(tid, &info) ? info.hwndFocus : NULL;
 }
 static int unchanged(void) {
-    return !cancelled && target && target == GetForegroundWindow() && focus == focused(target) &&
+    return target && target == GetForegroundWindow() && focus == focused(target) &&
            WaitForSingleObject(quit, 0) == WAIT_TIMEOUT;
 }
 int next_press(void) {
@@ -84,12 +84,12 @@ int next_press(void) {
 }
 // The microphone driver owns each block until WHDR_DONE. Recycle only
 // after copying the completed samples. Reset returns the last partial block.
-enum { BLOCK = 640, QUEUE = 16 };
+// 20 ms blocks at 16 kHz, with 640 ms of total driver buffering.
+enum { BLOCK = 320, QUEUE = 32 };
 static HWAVEIN mic;
 static WAVEHDR headers[QUEUE];
 static int16_t blocks[QUEUE][BLOCK];
 static int head, prepared;
-static ULONGLONG began, released;
 void mic_close(void) {
     if (!mic)
         return;
@@ -99,10 +99,9 @@ void mic_close(void) {
     waveInClose(mic);
     mic = NULL;
 }
-int mic_open(void) {
-    WAVEFORMATEX fmt = {WAVE_FORMAT_PCM, 1, 16000, 32000, 2, 16, 0};
+int mic_open(unsigned rate) {
+    WAVEFORMATEX fmt = {WAVE_FORMAT_PCM, 1, rate, rate * 2, 2, 16, 0};
     prepared = head = 0;
-    released = 0;
     if (waveInOpen(&mic, WAVE_MAPPER, &fmt, 0, 0, CALLBACK_NULL))
         return 0;
     for (int i = 0; i < QUEUE; i++) {
@@ -115,13 +114,14 @@ int mic_open(void) {
     }
     if (waveInStart(mic))
         goto failed;
-    began = GetTickCount64();
     return 1;
 failed:
     mic_close();
     return 0;
 }
-int mic_read(int16_t *dst, int flush) {
+int mic_read(int16_t *dst, size_t capacity, int flush) {
+    if (capacity < BLOCK * QUEUE)
+        return -1;
     if (flush && waveInReset(mic))
         return -1;
     int total = 0;
@@ -155,22 +155,16 @@ static void pump(int toggle) {
         DispatchMessageW(&m);
     }
 }
-int recording(int toggle) {
+// Only report device/target and key state here. Rust owns all deadlines.
+int recording_control(int toggle) {
     pump(toggle);
-    ULONGLONG now = GetTickCount64();
-    if (target == GetForegroundWindow() && focus == focused(target) && !lv_alive())
-        return -2;
-    if (!unchanged() || now - began >= 60000)
+    if (!unchanged())
         return -1;
-    if (!released && ending) {
-        if (now - began < 200)
-            return -1;
-        released = now;
-    }
-    if (released && now - released >= 110)
-        return 0;
-    Sleep(6);
-    return 1;
+    if (!lv_alive())
+        return -2;
+    if (cancelled)
+        return -1;
+    return ending ? 0 : 1;
 }
 
 int output_begin(void) {
@@ -181,7 +175,7 @@ int output_begin(void) {
     return lv_begin(pid, owner);
 }
 int output_update(const wchar_t *text) {
-    if (!unchanged()) {
+    if (cancelled || !unchanged()) {
         lv_reset_error();
         return 0;
     }
@@ -193,7 +187,7 @@ void output_cancel(void) {
 }
 int output_finish(const wchar_t *text) {
     pump(0);
-    if (!unchanged()) {
+    if (cancelled || !unchanged()) {
         output_cancel();
         lv_reset_error();
         return 0;

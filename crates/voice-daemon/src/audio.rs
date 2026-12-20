@@ -9,14 +9,10 @@ use std::process::{Child, ChildStdout, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// Target audio sample rate expected by ASR engines.
-pub const AUDIO_SAMPLE_RATE: u32 = 16_000;
+pub use crate::capture::{is_energy_speech, rms_normalized, AUDIO_SAMPLE_RATE, ENERGY_VAD_THRESHOLD};
 
 /// Poll timeout for live PipeWire reads so session control/watchdogs wake promptly.
 pub const PIPEWIRE_POLL_TIMEOUT_MS: i32 = 50;
-
-/// RMS energy threshold (normalized to `0.0..=1.0`, matching `300.0 / 32768.0` in `REPORT.md`).
-pub const ENERGY_VAD_THRESHOLD: f32 = 300.0 / 32_768.0;
 
 /// Generic mono `i16` PCM audio source.
 pub trait AudioSource: Send {
@@ -24,26 +20,6 @@ pub trait AudioSource: Send {
 
     /// Read the next chunk of PCM samples into `buf`. Returns `0` on EOF.
     fn read_chunk(&mut self, buf: &mut [i16]) -> io::Result<usize>;
-}
-
-/// Compute normalized RMS amplitude (`0.0..=1.0`) for a slice of `i16` samples.
-pub fn rms_normalized(samples: &[i16]) -> f32 {
-    if samples.is_empty() {
-        return 0.0;
-    }
-    let sum_sq: f64 = samples
-        .iter()
-        .map(|&s| {
-            let x = s as f64 / 32_768.0;
-            x * x
-        })
-        .sum();
-    (sum_sq / samples.len() as f64).sqrt() as f32
-}
-
-/// Simple energy VAD predicate for `audio_level` telemetry.
-pub fn is_energy_speech(rms: f32) -> bool {
-    rms >= ENERGY_VAD_THRESHOLD
 }
 
 /// Loaded 16kHz mono s16le WAV audio buffer.

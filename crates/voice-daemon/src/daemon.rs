@@ -7,6 +7,7 @@ use crate::audio::{
     is_energy_speech, rms_normalized, AudioSource, PipeWireSource, WavData, WavSource,
     AUDIO_SAMPLE_RATE,
 };
+use crate::capture::{Capture, Control, Decision, SessionPolicy};
 use crate::commit::CommitRouter;
 use crate::protocol::{
     monotonic_ts_us, Command, CommitMode, Event, HistoryItem, SessionState, DEFAULT_ENGINE_ID,
@@ -25,46 +26,6 @@ use std::time::{Duration, Instant};
 const CTL_RUN: u8 = 0;
 const CTL_STOP: u8 = 1;
 const CTL_CANCEL: u8 = 2;
-
-/// Minimum live utterance duration (180ms @ 16kHz = 2,880 samples) before stop commits.
-const MIN_UTTERANCE_SAMPLES: usize = (AUDIO_SAMPLE_RATE as usize * 180) / 1000;
-/// Hard safety cap for a single utterance (60 seconds).
-const MAX_UTTERANCE_MS: u64 = 60_000;
-/// Cancel live session if zero PCM bytes arrive within 3 seconds.
-const DEAD_MIC_TIMEOUT_MS: u64 = 3_000;
-
-const STOP_DRAIN_MS: u64 = 220;
-
-#[derive(Debug, Clone, Copy)]
-struct SessionPolicy {
-    is_live: bool,
-    min_utterance_samples: usize,
-    max_utterance_duration: Duration,
-    dead_mic_timeout: Duration,
-    stop_drain: Duration,
-}
-
-impl SessionPolicy {
-    fn live() -> Self {
-        Self {
-            is_live: true,
-            min_utterance_samples: MIN_UTTERANCE_SAMPLES,
-            max_utterance_duration: Duration::from_millis(MAX_UTTERANCE_MS),
-            dead_mic_timeout: Duration::from_millis(DEAD_MIC_TIMEOUT_MS),
-            stop_drain: Duration::from_millis(STOP_DRAIN_MS),
-        }
-    }
-
-    fn replay() -> Self {
-        Self {
-            is_live: false,
-            min_utterance_samples: 0,
-            max_utterance_duration: Duration::from_millis(MAX_UTTERANCE_MS),
-            dead_mic_timeout: Duration::MAX,
-            stop_drain: Duration::ZERO,
-        }
-    }
-}
 
 /// Global shutdown flag toggled by `SIGINT`/`SIGTERM` or IPC `shutdown`.
 static SIGNAL_SHUTDOWN: AtomicBool = AtomicBool::new(false);
@@ -518,63 +479,47 @@ impl DaemonWorker {
         self.preroll.clear();
 
         let session_started = Instant::now();
-        let mut total_samples: usize = 0;
+        let mut capture = Capture::new(policy, sample_rate);
         let mut cancel_reason: Option<&'static str> = None;
-        let mut stop_reason: &'static str = "eof";
-        let mut drain_until: Option<Instant> = None;
-        let audio_dur_ms = |samples: usize| -> f64 {
-            samples as f64 * 1000.0 / sample_rate as f64
-        };
+        let mut stop_reason = "eof";
 
         loop {
-            match ctl.load(Ordering::Acquire) {
-                CTL_CANCEL => {
-                    cancel_reason = Some("user_cancel");
+            let control = match ctl.load(Ordering::Acquire) {
+                CTL_CANCEL => Control::Cancel,
+                CTL_STOP => Control::Stop,
+                _ => Control::Continue,
+            };
+            match capture.poll(control, session_started.elapsed()) {
+                Decision::Read => {}
+                Decision::Cancelled | Decision::TooShort => {
+                    cancel_reason = Some(if control == Control::Cancel {
+                        "user_cancel"
+                    } else {
+                        "too_short"
+                    });
                     break;
                 }
-                CTL_STOP => {
+                Decision::Stopped => {
                     stop_reason = "user_stop";
-                    if drain_until.is_none() {
-                        if policy.is_live
-                            && !policy.stop_drain.is_zero()
-                            && total_samples >= policy.min_utterance_samples
-                        {
-                            drain_until = Some(Instant::now() + policy.stop_drain);
-                        } else {
-                            break;
-                        }
-                    }
-                    if let Some(deadline) = drain_until {
-                        if Instant::now() >= deadline {
-                            break;
-                        }
-                    }
+                    break;
                 }
-                _ => {}
-            }
-
-            let elapsed = session_started.elapsed();
-            if policy.is_live && total_samples == 0 && elapsed >= policy.dead_mic_timeout {
-                self.broadcaster.broadcast(&Event::error(
-                    Some(session_id.clone()),
-                    "mic_silent_timeout",
-                    Some(format!(
-                        "no PCM audio received within {}ms",
-                        policy.dead_mic_timeout.as_millis()
-                    )),
-                    None,
-                ));
-                cancel_reason = Some("mic_silent_timeout");
-                break;
-            }
-
-            let captured_ms = audio_dur_ms(total_samples);
-            if elapsed >= policy.max_utterance_duration
-                || (policy.is_live
-                    && captured_ms >= policy.max_utterance_duration.as_millis() as f64)
-            {
-                stop_reason = "max_duration";
-                break;
+                Decision::Limit => {
+                    stop_reason = "max_duration";
+                    break;
+                }
+                Decision::NoAudio => {
+                    self.broadcaster.broadcast(&Event::error(
+                        Some(session_id.clone()),
+                        "mic_silent_timeout",
+                        Some(format!(
+                            "no PCM audio received within {}ms",
+                            policy.dead_mic_timeout.as_millis()
+                        )),
+                        None,
+                    ));
+                    cancel_reason = Some("mic_silent_timeout");
+                    break;
+                }
             }
 
             let n = match source.read_chunk(&mut chunk_buf) {
@@ -598,7 +543,7 @@ impl DaemonWorker {
                 }
             };
 
-            total_samples += n;
+            capture.record(n);
             let slice = &chunk_buf[..n];
             self.preroll.push_slice(slice);
 
@@ -631,15 +576,7 @@ impl DaemonWorker {
             }
         }
 
-        if cancel_reason.is_none()
-            && policy.is_live
-            && stop_reason == "user_stop"
-            && total_samples < policy.min_utterance_samples
-        {
-            cancel_reason = Some("too_short");
-        }
-
-        let dur_ms = audio_dur_ms(total_samples);
+        let dur_ms = capture.duration_ms();
         if let Some(reason) = cancel_reason {
             eprintln!("[session:{session_id}] cancel reason={reason} dur_ms={dur_ms:.0}");
             engine.cancel();
@@ -1346,11 +1283,10 @@ mod tests {
         let (sid, ctl) = try_begin_session(&shared, "Start", None, &seq).unwrap();
 
         let policy = SessionPolicy {
-            is_live: true,
-            min_utterance_samples: MIN_UTTERANCE_SAMPLES,
             max_utterance_duration: Duration::from_secs(5),
             dead_mic_timeout: Duration::from_millis(50),
             stop_drain: Duration::ZERO,
+            ..SessionPolicy::live()
         };
         worker.run_session_with_source(
             sid,

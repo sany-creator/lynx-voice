@@ -3,6 +3,7 @@
 pub mod asr;
 #[cfg(unix)]
 pub mod audio;
+pub mod capture;
 pub mod commit;
 #[cfg(windows)]
 pub mod delivery;
