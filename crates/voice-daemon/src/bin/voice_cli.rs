@@ -4,9 +4,8 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::str::FromStr;
 use voice_daemon::daemon::default_socket_path;
-use voice_daemon::protocol::{Command, EngineKind, Event, SessionState};
+use voice_daemon::protocol::{Command, Event, SessionState};
 
 fn print_usage() {
     eprintln!(
@@ -79,7 +78,7 @@ fn run() -> Result<(), String> {
                     }
                     "--engine" => {
                         let v = args.next().ok_or("missing value for --engine")?;
-                        engine = Some(EngineKind::from_str(&v)?);
+                        engine = Some(v);
                     }
                     "--no-twopass" => allow_twopass = false,
                     other => return Err(format!("unknown start option: {other}")),
@@ -180,7 +179,7 @@ fn run() -> Result<(), String> {
                     }
                     "--engine" => {
                         let v = args.next().ok_or("missing value for --engine")?;
-                        engine = Some(EngineKind::from_str(&v)?);
+                        engine = Some(v);
                     }
                     "--session-id" => {
                         session_id = Some(args.next().ok_or("missing value for --session-id")?);
@@ -226,7 +225,7 @@ fn run() -> Result<(), String> {
                     | Event::Error { session_id: s, .. } => s.as_deref() == Some(&target_sid),
                     Event::Partial { session_id: s, .. }
                     | Event::Final { session_id: s, .. } => s == &target_sid,
-                    Event::Status { .. } => false,
+                    Event::Status { .. } | Event::History { .. } => false,
                 };
                 if !matches_session {
                     continue;

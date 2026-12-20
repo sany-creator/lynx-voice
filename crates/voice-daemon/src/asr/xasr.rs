@@ -514,6 +514,18 @@ impl AsrEngine for XasrEngine {
         "xasr"
     }
 
+    fn aliases(&self) -> &'static [&'static str] {
+        &["x-asr", "local"]
+    }
+
+    fn is_available(&self) -> bool {
+        self.cfg.sherpa_lib.is_file() && self.cfg.model_dir.is_dir()
+    }
+
+    fn is_resident(&self) -> bool {
+        XasrEngine::is_resident(self)
+    }
+
     fn warmup(&mut self) -> Result<Duration, AsrError> {
         let t0 = Instant::now();
         self.ensure_loaded()?;

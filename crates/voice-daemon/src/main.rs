@@ -4,25 +4,27 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::str::FromStr;
 use voice_daemon::daemon::{run_daemon, DaemonConfig};
-use voice_daemon::protocol::{CommitMode, EngineKind};
+use voice_daemon::protocol::CommitMode;
 
 fn print_usage() {
     eprintln!(
         "\
-voice-daemon - low-latency local/hybrid voice input daemon
+voice-daemon - low-latency streaming voice input daemon
 
 USAGE:
     voice-daemon [OPTIONS]
 
 OPTIONS:
     --socket <path>        Unix domain socket path (default: $XDG_RUNTIME_DIR/lynx-voice.sock)
-    --engine <kind>        Default engine: mock | xasr | auto (default: auto)
+    --engine <id>          Default registered engine (e.g. doubao | xasr | mock; default: doubao)
+    --cloud-provider <p>   External stdio JSON cloud ASR provider path
+    --cloud-timeout-ms <n> Cloud session_started timeout (default: 2500)
     --commit <mode>        Commit router: dry-run | wl-copy | wtype (default: dry-run)
     --model-dir <path>     Path to x-asr-960ms sherpa-onnx model directory
     --sherpa-lib <path>    Path to libsherpa-onnx-c-api.so
     --threads <n>          ONNX Runtime thread count for x-asr (default: 2)
     --tail-pad-ms <ms>     Zero-silence tail pad appended before InputFinished() (default: 800)
-    --no-warmup            Skip pre-loading resident ASR engine at startup
+    --no-warmup            Skip pre-warming default ASR engine at startup
     -h, --help             Show this help message"
     );
 }
@@ -43,7 +45,19 @@ fn parse_args() -> Result<Option<DaemonConfig>, String> {
             }
             "--engine" => {
                 let val = args.next().ok_or("missing value for --engine")?;
-                cfg.default_engine = EngineKind::from_str(&val)?;
+                cfg.default_engine = val;
+            }
+            "--cloud-provider" => {
+                let val = args.next().ok_or("missing value for --cloud-provider")?;
+                cfg.doubao.provider_path = PathBuf::from(val);
+            }
+            "--cloud-timeout-ms" => {
+                let val = args.next().ok_or("missing value for --cloud-timeout-ms")?;
+                let ms = val
+                    .parse::<u64>()
+                    .map_err(|_| format!("invalid --cloud-timeout-ms value: {val}"))?
+                    .max(100);
+                cfg.doubao.connect_timeout = std::time::Duration::from_millis(ms);
             }
             "--commit" => {
                 let val = args.next().ok_or("missing value for --commit")?;

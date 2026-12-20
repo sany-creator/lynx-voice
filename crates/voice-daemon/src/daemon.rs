@@ -1,18 +1,19 @@
 //! Multi-client Unix domain socket daemon (`std::os::unix::net` + threads, zero async bloat).
 
-use crate::asr::cloud_pool::{CloudPool, WarmPoolConfig};
+use crate::asr::doubao::{DoubaoConfig, DoubaoEngine};
 use crate::asr::mock::MockEngine;
 use crate::asr::xasr::{XasrConfig, XasrEngine};
-use crate::asr::{AsrEngine, SessionOptions};
+use crate::asr::{EngineRegistry, SessionOptions};
 use crate::audio::{
     is_energy_speech, rms_normalized, AudioSource, PipeWireSource, WavData, WavSource,
     AUDIO_SAMPLE_RATE,
 };
 use crate::commit::CommitRouter;
 use crate::protocol::{
-    monotonic_ts_us, Command, CommitMode, EngineKind, Event, SessionState,
+    monotonic_ts_us, Command, CommitMode, Event, HistoryItem, SessionState, DEFAULT_ENGINE_ID,
 };
 use crate::ring_buffer::PreRollBuffer;
+use std::collections::VecDeque;
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::fs::FileTypeExt;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -33,12 +34,15 @@ const MAX_UTTERANCE_MS: u64 = 60_000;
 /// Cancel live session if zero PCM bytes arrive within 3 seconds.
 const DEAD_MIC_TIMEOUT_MS: u64 = 3_000;
 
+const STOP_DRAIN_MS: u64 = 220;
+
 #[derive(Debug, Clone, Copy)]
 struct SessionPolicy {
     is_live: bool,
     min_utterance_samples: usize,
     max_utterance_duration: Duration,
     dead_mic_timeout: Duration,
+    stop_drain: Duration,
 }
 
 impl SessionPolicy {
@@ -48,6 +52,7 @@ impl SessionPolicy {
             min_utterance_samples: MIN_UTTERANCE_SAMPLES,
             max_utterance_duration: Duration::from_millis(MAX_UTTERANCE_MS),
             dead_mic_timeout: Duration::from_millis(DEAD_MIC_TIMEOUT_MS),
+            stop_drain: Duration::from_millis(STOP_DRAIN_MS),
         }
     }
 
@@ -57,6 +62,7 @@ impl SessionPolicy {
             min_utterance_samples: 0,
             max_utterance_duration: Duration::from_millis(MAX_UTTERANCE_MS),
             dead_mic_timeout: Duration::MAX,
+            stop_drain: Duration::ZERO,
         }
     }
 }
@@ -88,9 +94,10 @@ fn install_signal_handlers() {
 #[derive(Debug, Clone)]
 pub struct DaemonConfig {
     pub socket_path: PathBuf,
-    pub default_engine: EngineKind,
+    pub default_engine: String,
     pub commit_mode: CommitMode,
     pub xasr: XasrConfig,
+    pub doubao: DoubaoConfig,
     pub warmup_on_start: bool,
     pub preroll_on_start_ms: u32,
 }
@@ -99,9 +106,10 @@ impl Default for DaemonConfig {
     fn default() -> Self {
         Self {
             socket_path: default_socket_path(),
-            default_engine: EngineKind::Auto,
+            default_engine: DEFAULT_ENGINE_ID.to_owned(),
             commit_mode: CommitMode::DryRun,
             xasr: XasrConfig::default(),
+            doubao: DoubaoConfig::default(),
             warmup_on_start: true,
             preroll_on_start_ms: 300,
         }
@@ -118,16 +126,19 @@ pub fn default_socket_path() -> PathBuf {
     PathBuf::from("/tmp/lynx-voice.sock")
 }
 
+const MAX_HISTORY_ITEMS: usize = 20;
+
 struct SharedState {
     started_at: Instant,
     state: SessionState,
     active_session_id: Option<String>,
     active_ctl: Option<(String, Arc<AtomicU8>)>,
-    default_engine: EngineKind,
+    default_engine: String,
+    available_engines: Vec<String>,
     commit_mode: CommitMode,
     resident_xasr: bool,
-    cloud_pool_state: String,
     sessions_completed: u64,
+    history: VecDeque<HistoryItem>,
 }
 
 impl SharedState {
@@ -135,12 +146,35 @@ impl SharedState {
         Event::Status {
             state: self.state,
             active_session_id: self.active_session_id.clone(),
-            engine: self.default_engine,
+            engine: self.default_engine.clone(),
+            available_engines: self.available_engines.clone(),
             commit_mode: self.commit_mode,
             resident_xasr: self.resident_xasr,
-            cloud_pool_state: self.cloud_pool_state.clone(),
             uptime_ms: self.started_at.elapsed().as_millis() as u64,
             sessions_completed: self.sessions_completed,
+            ts_us: monotonic_ts_us(),
+        }
+    }
+
+    fn record_history(&mut self, session_id: String, engine: &str, text: String) {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        self.history.push_front(HistoryItem {
+            session_id,
+            text: trimmed.to_owned(),
+            engine: engine.to_owned(),
+            ts_us: monotonic_ts_us(),
+        });
+        while self.history.len() > MAX_HISTORY_ITEMS {
+            self.history.pop_back();
+        }
+    }
+
+    fn history_event(&self) -> Event {
+        Event::History {
+            items: self.history.iter().cloned().collect(),
             ts_us: monotonic_ts_us(),
         }
     }
@@ -283,7 +317,7 @@ enum WorkerJob {
     StartLive {
         session_id: String,
         ctl: Arc<AtomicU8>,
-        engine: EngineKind,
+        engine: String,
         allow_twopass: bool,
     },
     Replay {
@@ -295,20 +329,26 @@ enum WorkerJob {
         lead_silence_ms: u32,
         trail_silence_ms: u32,
         tail_pad_ms: u32,
-        engine: EngineKind,
+        engine: String,
         allow_twopass: bool,
         mock_text: Option<String>,
     },
     Shutdown,
 }
 
+fn build_default_registry(cfg: &DaemonConfig) -> EngineRegistry {
+    let mut registry = EngineRegistry::new();
+    registry.register(Box::new(DoubaoEngine::new(cfg.doubao.clone())));
+    registry.register(Box::new(XasrEngine::new(cfg.xasr.clone())));
+    registry.register(Box::new(MockEngine::new()));
+    registry
+}
+
 struct DaemonWorker {
     cfg: DaemonConfig,
     shared: Arc<Mutex<SharedState>>,
     broadcaster: Broadcaster,
-    xasr: XasrEngine,
-    mock: MockEngine,
-    cloud_pool: CloudPool,
+    registry: EngineRegistry,
     preroll: PreRollBuffer,
     commit: CommitRouter,
 }
@@ -319,16 +359,19 @@ impl DaemonWorker {
         shared: Arc<Mutex<SharedState>>,
         broadcaster: Broadcaster,
     ) -> Self {
-        let xasr = XasrEngine::new(cfg.xasr.clone());
+        let registry = build_default_registry(&cfg);
+        if let Ok(mut s) = shared.lock() {
+            s.available_engines = registry.ids();
+            if let Some(canonical) = registry.resolve_name(&cfg.default_engine) {
+                s.default_engine = canonical.to_owned();
+            }
+        }
         let commit = CommitRouter::new(cfg.commit_mode);
-        let cloud_pool = CloudPool::new(WarmPoolConfig::default());
         Self {
             cfg,
             shared,
             broadcaster,
-            xasr,
-            mock: MockEngine::new(),
-            cloud_pool,
+            registry,
             preroll: PreRollBuffer::new_2s(),
             commit,
         }
@@ -341,8 +384,7 @@ impl DaemonWorker {
                 SessionState::Idle | SessionState::Done | SessionState::Error => None,
                 SessionState::Recording | SessionState::Correcting => session_id.clone(),
             };
-            s.resident_xasr = self.xasr.is_resident();
-            s.cloud_pool_state = self.cloud_pool.state().as_str().to_string();
+            s.resident_xasr = self.registry.is_resident("xasr");
         }
         self.broadcaster.broadcast(&Event::state(state, session_id));
     }
@@ -357,67 +399,33 @@ impl DaemonWorker {
         if !self.cfg.warmup_on_start {
             return;
         }
-        match self.cfg.default_engine {
-            EngineKind::Mock => {
-                let _ = self.mock.warmup();
-            }
-            EngineKind::Xasr | EngineKind::Auto | EngineKind::Cloud => {
-                match self.xasr.warmup() {
-                    Ok(elapsed) => {
-                        eprintln!(
-                            "[daemon] pre-warmed resident xasr in {:.1}ms",
-                            elapsed.as_secs_f64() * 1000.0
-                        );
-                        if let Ok(mut s) = self.shared.lock() {
-                            s.resident_xasr = true;
-                        }
-                    }
-                    Err(err) => {
-                        eprintln!("[daemon] xasr warmup skipped/failed: {err}");
-                        if self.cfg.default_engine == EngineKind::Xasr {
-                            self.broadcaster.broadcast(&Event::error(
-                                None,
-                                err.code,
-                                Some(err.message),
-                                None,
-                            ));
-                        }
-                    }
+        let target = self.cfg.default_engine.clone();
+        let Some(engine) = self.registry.get_mut(&target) else {
+            eprintln!(
+                "[daemon] unknown default engine '{target}' (available: {})",
+                self.registry.ids().join(", ")
+            );
+            return;
+        };
+        let eng_name = engine.name();
+        match engine.warmup() {
+            Ok(elapsed) => {
+                eprintln!(
+                    "[daemon] warmed engine={eng_name} in {:.1}ms",
+                    elapsed.as_secs_f64() * 1000.0
+                );
+                if let Ok(mut s) = self.shared.lock() {
+                    s.resident_xasr = self.registry.is_resident("xasr");
                 }
             }
-        }
-    }
-
-    /// Resolve requested [`EngineKind`] into a concrete runnable engine.
-    fn resolve_engine(&mut self, requested: EngineKind, session_id: &str) -> EngineKind {
-        match requested {
-            EngineKind::Mock => EngineKind::Mock,
-            EngineKind::Xasr => EngineKind::Xasr,
-            EngineKind::Auto | EngineKind::Cloud => {
-                match self.cloud_pool.acquire_session(Instant::now()) {
-                    Ok(_reused) => {
-                        // Future cloud transport hook; fall back cleanly for now.
-                        self.cloud_pool.release_session(false, Instant::now());
-                        self.broadcaster.broadcast(&Event::error(
-                            Some(session_id.to_string()),
-                            "cloud_unavailable",
-                            Some("cloud transport not attached; falling back to local xasr".into()),
-                            Some("xasr".into()),
-                        ));
-                        EngineKind::Xasr
-                    }
-                    Err(reason) => {
-                        if requested == EngineKind::Cloud {
-                            self.broadcaster.broadcast(&Event::error(
-                                Some(session_id.to_string()),
-                                reason,
-                                Some("cloud pool unavailable; falling back to local xasr".into()),
-                                Some("xasr".into()),
-                            ));
-                        }
-                        EngineKind::Xasr
-                    }
-                }
+            Err(err) => {
+                eprintln!("[daemon] engine={eng_name} warmup failed: {err}");
+                self.broadcaster.broadcast(&Event::error(
+                    None,
+                    err.code,
+                    Some(err.message),
+                    None,
+                ));
             }
         }
     }
@@ -427,7 +435,7 @@ impl DaemonWorker {
         &mut self,
         session_id: String,
         ctl: Arc<AtomicU8>,
-        requested_engine: EngineKind,
+        requested_engine: &str,
         opts: SessionOptions,
         chunk_ms: u32,
         policy: SessionPolicy,
@@ -450,13 +458,26 @@ impl DaemonWorker {
             return;
         }
 
-        let engine_kind = self.resolve_engine(requested_engine, &session_id);
-        let start_info = match match engine_kind {
-            EngineKind::Mock => self.mock.start_session(&session_id, &opts),
-            _ => self.xasr.start_session(&session_id, &opts),
-        } {
+        let Some(mut engine) = self.registry.take(requested_engine) else {
+            let available = self.registry.ids().join(", ");
+            self.broadcaster.broadcast(&Event::error(
+                Some(session_id.clone()),
+                "unknown_engine",
+                Some(format!(
+                    "unknown engine '{requested_engine}' (available: {available})"
+                )),
+                None,
+            ));
+            self.set_state(SessionState::Error, Some(session_id.clone()));
+            clear_active_ctl(&self.shared, &session_id);
+            self.set_state(SessionState::Idle, None);
+            return;
+        };
+
+        let start_info = match engine.start_session(&session_id, &opts) {
             Ok(info) => info,
             Err(err) => {
+                self.registry.put(engine);
                 self.broadcaster.broadcast(&Event::error(
                     Some(session_id.clone()),
                     err.code,
@@ -469,9 +490,11 @@ impl DaemonWorker {
                 return;
             }
         };
-        if let Ok(mut s) = self.shared.lock() {
-            s.resident_xasr = self.xasr.is_resident();
-            s.cloud_pool_state = self.cloud_pool.state().as_str().to_string();
+        let eng_name = engine.name();
+        if eng_name == "xasr" {
+            if let Ok(mut s) = self.shared.lock() {
+                s.resident_xasr = engine.is_resident();
+            }
         }
         eprintln!(
             "[session:{session_id}] start engine={} cold_start={:.2}ms resident={}",
@@ -492,12 +515,7 @@ impl DaemonWorker {
             let mut pre = Vec::new();
             let n = self.preroll.extract_last(&mut pre, max_pre);
             if n > 0 {
-                let engine: &mut dyn AsrEngine = match engine_kind {
-                    EngineKind::Mock => &mut self.mock,
-                    _ => &mut self.xasr,
-                };
                 if let Ok(updates) = engine.push_pcm(&pre) {
-                    let eng_name = engine.name();
                     for u in updates {
                         self.broadcaster.broadcast(&Event::partial(
                             session_id.clone(),
@@ -515,6 +533,7 @@ impl DaemonWorker {
         let mut total_samples: usize = 0;
         let mut cancel_reason: Option<&'static str> = None;
         let mut stop_reason: &'static str = "eof";
+        let mut drain_until: Option<Instant> = None;
         let audio_dur_ms = |samples: usize| -> f64 {
             samples as f64 * 1000.0 / sample_rate as f64
         };
@@ -527,7 +546,21 @@ impl DaemonWorker {
                 }
                 CTL_STOP => {
                     stop_reason = "user_stop";
-                    break;
+                    if drain_until.is_none() {
+                        if policy.is_live
+                            && !policy.stop_drain.is_zero()
+                            && total_samples >= policy.min_utterance_samples
+                        {
+                            drain_until = Some(Instant::now() + policy.stop_drain);
+                        } else {
+                            break;
+                        }
+                    }
+                    if let Some(deadline) = drain_until {
+                        if Instant::now() >= deadline {
+                            break;
+                        }
+                    }
                 }
                 _ => {}
             }
@@ -586,12 +619,8 @@ impl DaemonWorker {
             self.broadcaster
                 .broadcast(&Event::audio_level(Some(session_id.clone()), rms, vad));
 
-            let push_res = match engine_kind {
-                EngineKind::Mock => self.mock.push_pcm(slice).map(|u| ("mock", u)),
-                _ => self.xasr.push_pcm(slice).map(|u| ("xasr", u)),
-            };
-            match push_res {
-                Ok((eng_name, updates)) => {
+            match engine.push_pcm(slice) {
+                Ok(updates) => {
                     for u in updates {
                         self.broadcaster.broadcast(&Event::partial(
                             session_id.clone(),
@@ -625,10 +654,8 @@ impl DaemonWorker {
         let dur_ms = audio_dur_ms(total_samples);
         if let Some(reason) = cancel_reason {
             eprintln!("[session:{session_id}] cancel reason={reason} dur_ms={dur_ms:.0}");
-            match engine_kind {
-                EngineKind::Mock => self.mock.cancel(),
-                _ => self.xasr.cancel(),
-            }
+            engine.cancel();
+            self.registry.put(engine);
             self.preroll.clear();
             clear_active_ctl(&self.shared, &session_id);
             self.set_state(SessionState::Idle, None);
@@ -638,10 +665,8 @@ impl DaemonWorker {
         eprintln!("[session:{session_id}] stop reason={stop_reason} dur_ms={dur_ms:.0}");
         self.set_state(SessionState::Correcting, Some(session_id.clone()));
 
-        let finish_res = match engine_kind {
-            EngineKind::Mock => self.mock.finish(),
-            _ => self.xasr.finish(),
-        };
+        let finish_res = engine.finish();
+        self.registry.put(engine);
         match finish_res {
             Ok(fin) => {
                 if let Err(err) = self.commit.commit(&session_id, &fin.text) {
@@ -653,6 +678,9 @@ impl DaemonWorker {
                     ));
                 }
                 self.bump_completed();
+                if let Ok(mut s) = self.shared.lock() {
+                    s.record_history(session_id.clone(), fin.engine, fin.text.clone());
+                }
                 self.broadcaster.broadcast(&Event::final_result(
                     session_id.clone(),
                     fin.engine,
@@ -742,7 +770,7 @@ impl DaemonWorker {
                     self.run_session_with_source(
                         session_id,
                         ctl,
-                        engine,
+                        &engine,
                         opts,
                         20,
                         SessionPolicy::live(),
@@ -788,7 +816,7 @@ impl DaemonWorker {
                     self.run_session_with_source(
                         session_id,
                         ctl,
-                        engine,
+                        &engine,
                         opts,
                         chunk_ms,
                         SessionPolicy::replay(),
@@ -855,11 +883,12 @@ pub fn run_daemon(cfg: DaemonConfig) -> io::Result<()> {
         state: SessionState::Idle,
         active_session_id: None,
         active_ctl: None,
-        default_engine: cfg.default_engine,
+        default_engine: cfg.default_engine.clone(),
+        available_engines: Vec::new(),
         commit_mode: cfg.commit_mode,
         resident_xasr: false,
-        cloud_pool_state: "disconnected".to_string(),
         sessions_completed: 0,
+        history: VecDeque::new(),
     }));
     let broadcaster = Broadcaster::default();
     let shutdown = Arc::new(AtomicBool::new(false));
@@ -893,7 +922,7 @@ pub fn run_daemon(cfg: DaemonConfig) -> io::Result<()> {
                 let broadcaster = broadcaster.clone();
                 let shutdown = Arc::clone(&shutdown);
                 let next_session_seq = Arc::clone(&next_session_seq);
-                let default_engine = cfg.default_engine;
+                let default_engine = cfg.default_engine.clone();
 
                 thread::Builder::new()
                     .name(format!("voice-client-{client_id}"))
@@ -938,7 +967,7 @@ fn handle_client(
     broadcaster: Broadcaster,
     shutdown: Arc<AtomicBool>,
     next_session_seq: Arc<AtomicU64>,
-    default_engine: EngineKind,
+    default_engine: String,
 ) {
     for line_res in reader.lines() {
         let line = match line_res {
@@ -965,6 +994,12 @@ fn handle_client(
                 });
                 sink.send_direct(&ev.to_ndjson_line());
             }
+            Command::History => {
+                let ev = shared.lock().map(|s| s.history_event()).unwrap_or_else(|_| {
+                    Event::error(None, "state_poisoned", None, None)
+                });
+                sink.send_direct(&ev.to_ndjson_line());
+            }
             Command::Start {
                 session_id,
                 mode: _,
@@ -980,7 +1015,7 @@ fn handle_client(
                     .send(WorkerJob::StartLive {
                         session_id: sid.clone(),
                         ctl,
-                        engine: engine.unwrap_or(default_engine),
+                        engine: engine.unwrap_or_else(|| default_engine.clone()),
                         allow_twopass,
                     })
                     .is_err()
@@ -1015,7 +1050,7 @@ fn handle_client(
                         lead_silence_ms,
                         trail_silence_ms,
                         tail_pad_ms,
-                        engine: engine.unwrap_or(default_engine),
+                        engine: engine.unwrap_or_else(|| default_engine.clone()),
                         allow_twopass,
                         mock_text,
                     })
@@ -1091,7 +1126,7 @@ mod tests {
         mpsc::Receiver<String>,
     ) {
         let cfg = DaemonConfig {
-            default_engine: EngineKind::Mock,
+            default_engine: "mock".to_owned(),
             warmup_on_start: false,
             preroll_on_start_ms: 0,
             ..DaemonConfig::default()
@@ -1101,11 +1136,12 @@ mod tests {
             state: SessionState::Idle,
             active_session_id: None,
             active_ctl: None,
-            default_engine: cfg.default_engine,
+            default_engine: cfg.default_engine.clone(),
+            available_engines: Vec::new(),
             commit_mode: cfg.commit_mode,
             resident_xasr: false,
-            cloud_pool_state: "disconnected".to_string(),
             sessions_completed: 0,
+            history: VecDeque::new(),
         }));
         let broadcaster = Broadcaster::default();
         let (tx, rx) = mpsc::sync_channel::<String>(256);
@@ -1135,11 +1171,12 @@ mod tests {
             state: SessionState::Idle,
             active_session_id: None,
             active_ctl: None,
-            default_engine: EngineKind::Mock,
+            default_engine: "mock".to_owned(),
+            available_engines: Vec::new(),
             commit_mode: CommitMode::DryRun,
             resident_xasr: false,
-            cloud_pool_state: "disconnected".to_string(),
             sessions_completed: 0,
+            history: VecDeque::new(),
         }));
         let seq = AtomicU64::new(1);
 
@@ -1188,7 +1225,7 @@ mod tests {
         worker.run_session_with_source(
             sid.clone(),
             Arc::clone(&ctl),
-            EngineKind::Mock,
+            "mock",
             SessionOptions::default(),
             20,
             SessionPolicy::live(),
@@ -1233,7 +1270,7 @@ mod tests {
         worker.run_session_with_source(
             sid,
             ctl,
-            EngineKind::Mock,
+            "mock",
             SessionOptions::default(),
             20,
             SessionPolicy::live(),
@@ -1267,11 +1304,12 @@ mod tests {
             min_utterance_samples: MIN_UTTERANCE_SAMPLES,
             max_utterance_duration: Duration::from_secs(5),
             dead_mic_timeout: Duration::from_millis(50),
+            stop_drain: Duration::ZERO,
         };
         worker.run_session_with_source(
             sid,
             ctl,
-            EngineKind::Mock,
+            "mock",
             SessionOptions::default(),
             20,
             policy,
@@ -1305,6 +1343,7 @@ mod tests {
             min_utterance_samples: 0,
             max_utterance_duration: Duration::from_millis(60),
             dead_mic_timeout: Duration::from_secs(5),
+            stop_drain: Duration::ZERO,
         };
         let src = StaticSource {
             chunks: vec![vec![800i16; 320]; 100],
@@ -1314,7 +1353,7 @@ mod tests {
         worker.run_session_with_source(
             sid,
             ctl,
-            EngineKind::Mock,
+            "mock",
             SessionOptions::default(),
             20,
             policy,
@@ -1325,6 +1364,72 @@ mod tests {
         assert_eq!(shared.lock().unwrap().sessions_completed, 1);
         let events = drain_events(&rx);
         assert!(events.iter().any(|e| matches!(e, Event::Final { .. })));
+        assert!(matches!(
+            events.last(),
+            Some(Event::State {
+                state: SessionState::Idle,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn record_history_skips_blank_keeps_newest_first_and_caps() {
+        let mut shared = SharedState {
+            started_at: Instant::now(),
+            state: SessionState::Idle,
+            active_session_id: None,
+            active_ctl: None,
+            default_engine: "doubao".to_owned(),
+            available_engines: Vec::new(),
+            commit_mode: CommitMode::DryRun,
+            resident_xasr: false,
+            sessions_completed: 0,
+            history: VecDeque::new(),
+        };
+
+        shared.record_history("blank".into(), "cloud", "   ".into());
+        assert!(shared.history.is_empty());
+
+        for i in 0..25 {
+            shared.record_history(format!("s{i}"), "cloud", format!(" text {i} "));
+        }
+        assert_eq!(shared.history.len(), MAX_HISTORY_ITEMS);
+        assert_eq!(shared.history[0].session_id, "s24");
+        assert_eq!(shared.history[0].text, "text 24");
+        assert_eq!(shared.history[MAX_HISTORY_ITEMS - 1].session_id, "s5");
+        assert!(matches!(
+            shared.history_event(),
+            Event::History { items, .. } if items.len() == MAX_HISTORY_ITEMS
+        ));
+    }
+
+    #[test]
+    fn unknown_engine_including_removed_auto_emits_error() {
+        let (mut worker, shared, rx) = make_test_worker();
+        let seq = AtomicU64::new(1);
+        let (sid, ctl) = try_begin_session(&shared, "Start", None, &seq).unwrap();
+
+        let src = StaticSource {
+            chunks: vec![vec![500i16; 320]; 2],
+            idx: 0,
+            delay: Duration::ZERO,
+        };
+        worker.run_session_with_source(
+            sid,
+            ctl,
+            "auto",
+            SessionOptions::default(),
+            20,
+            SessionPolicy::replay(),
+            src,
+        );
+
+        let events = drain_events(&rx);
+        assert!(events.iter().any(|e| matches!(
+            e,
+            Event::Error { code, .. } if code == "unknown_engine"
+        )));
         assert!(matches!(
             events.last(),
             Some(Event::State {

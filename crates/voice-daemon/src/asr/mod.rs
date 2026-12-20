@@ -1,10 +1,12 @@
 //! Streaming ASR engine trait and shared types.
 
 pub mod cloud_pool;
+pub mod doubao;
 pub mod mock;
 pub mod xasr;
 
 use crate::protocol::FinalMetrics;
+use std::collections::HashMap;
 use std::fmt;
 use std::time::Duration;
 
@@ -87,10 +89,29 @@ impl fmt::Display for AsrError {
 impl std::error::Error for AsrError {}
 
 /// Unified streaming ASR engine interface.
+///
+/// Local models, cloud streaming providers, and test mocks all implement this
+/// single trait and register themselves into [`EngineRegistry`].
 pub trait AsrEngine: Send {
+    /// Canonical engine identifier (e.g. `"doubao"`, `"xasr"`, `"mock"`).
     fn name(&self) -> &'static str;
 
-    /// Pre-load models or establish warm state so subsequent sessions start in `<5ms`.
+    /// Optional aliases accepted when looking up this engine (e.g. `["cloud"]`).
+    fn aliases(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// Whether the engine's backing model/binary/provider is currently available.
+    fn is_available(&self) -> bool {
+        true
+    }
+
+    /// Whether heavyweight resources (e.g. local model weights) are resident in memory.
+    fn is_resident(&self) -> bool {
+        false
+    }
+
+    /// Pre-load models or establish warm state so subsequent sessions start fast.
     fn warmup(&mut self) -> Result<Duration, AsrError>;
 
     /// Begin a new utterance session.
@@ -108,4 +129,110 @@ pub trait AsrEngine: Send {
 
     /// Abort the active session immediately without finalizing.
     fn cancel(&mut self);
+}
+
+/// Name-indexed registry of [`AsrEngine`] implementations.
+///
+/// Keeps canonical IDs in registration order and supports `take`/`put` so the
+/// daemon worker can hold an active engine mutably while still updating its
+/// own session state.
+#[derive(Default)]
+pub struct EngineRegistry {
+    slots: Vec<Option<Box<dyn AsrEngine>>>,
+    canonical_ids: Vec<&'static str>,
+    lookup: HashMap<String, usize>,
+}
+
+impl EngineRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Register an engine by its canonical [`AsrEngine::name`] and [`AsrEngine::aliases`].
+    pub fn register(&mut self, engine: Box<dyn AsrEngine>) -> &mut Self {
+        let canonical = engine.name();
+        let idx = self.slots.len();
+        let aliases = engine.aliases();
+        self.slots.push(Some(engine));
+        self.canonical_ids.push(canonical);
+        self.lookup
+            .insert(canonical.trim().to_ascii_lowercase(), idx);
+        for alias in aliases {
+            self.lookup.insert(alias.trim().to_ascii_lowercase(), idx);
+        }
+        self
+    }
+
+    fn slot_index(&self, id: &str) -> Option<usize> {
+        self.lookup.get(&id.trim().to_ascii_lowercase()).copied()
+    }
+
+    /// Resolve a requested ID or alias to its canonical registered name.
+    pub fn resolve_name(&self, id: &str) -> Option<&'static str> {
+        let idx = self.slot_index(id)?;
+        self.canonical_ids.get(idx).copied()
+    }
+
+    /// Canonical IDs of all registered engines in registration order.
+    pub fn ids(&self) -> Vec<String> {
+        self.canonical_ids
+            .iter()
+            .map(|id| (*id).to_owned())
+            .collect()
+    }
+
+    /// Borrow a registered engine mutably by canonical ID or alias.
+    pub fn get_mut(&mut self, id: &str) -> Option<&mut (dyn AsrEngine + 'static)> {
+        let idx = self.slot_index(id)?;
+        match self.slots.get_mut(idx)? {
+            Some(engine) => Some(engine.as_mut()),
+            None => None,
+        }
+    }
+
+    /// Temporarily take ownership of an engine slot for an active session.
+    pub fn take(&mut self, id: &str) -> Option<Box<dyn AsrEngine>> {
+        let idx = self.slot_index(id)?;
+        self.slots.get_mut(idx).and_then(Option::take)
+    }
+
+    /// Return a previously taken engine back into its slot.
+    pub fn put(&mut self, engine: Box<dyn AsrEngine>) {
+        if let Some(idx) = self.slot_index(engine.name()) {
+            self.slots[idx] = Some(engine);
+        }
+    }
+
+    /// Whether the named engine is currently resident in memory.
+    pub fn is_resident(&self, id: &str) -> bool {
+        let Some(idx) = self.slot_index(id) else {
+            return false;
+        };
+        self.slots
+            .get(idx)
+            .and_then(Option::as_deref)
+            .is_some_and(AsrEngine::is_resident)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::asr::mock::MockEngine;
+
+    #[test]
+    fn registry_resolves_names_aliases_and_roundtrips_take_put() {
+        let mut reg = EngineRegistry::new();
+        reg.register(Box::new(MockEngine::default()));
+
+        assert_eq!(reg.ids(), vec!["mock"]);
+        assert_eq!(reg.resolve_name("MOCK"), Some("mock"));
+        assert_eq!(reg.resolve_name("auto"), None);
+
+        let mut eng = reg.take("mock").expect("mock registered");
+        assert!(reg.take("mock").is_none());
+        assert!(eng.warmup().is_ok());
+        reg.put(eng);
+        assert!(reg.get_mut("mock").is_some());
+    }
 }

@@ -1,59 +1,16 @@
 //! NDJSON IPC protocol for `voice-daemon` (see `asr-bench/REPORT.md` §4).
 
 use serde::{Deserialize, Serialize};
-use std::fmt;
-use std::str::FromStr;
 use std::sync::OnceLock;
 use std::time::Instant;
+
+/// Canonical default engine identifier when a client omits `"engine"`.
+pub const DEFAULT_ENGINE_ID: &str = "doubao";
 
 /// Monotonic timestamp in microseconds relative to first call in this process.
 pub fn monotonic_ts_us() -> u64 {
     static START: OnceLock<Instant> = OnceLock::new();
     START.get_or_init(Instant::now).elapsed().as_micros() as u64
-}
-
-/// Engine selection mode.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "lowercase")]
-pub enum EngineKind {
-    Mock,
-    Xasr,
-    Cloud,
-    #[default]
-    Auto,
-}
-
-impl EngineKind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Mock => "mock",
-            Self::Xasr => "xasr",
-            Self::Cloud => "cloud",
-            Self::Auto => "auto",
-        }
-    }
-}
-
-impl fmt::Display for EngineKind {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-impl FromStr for EngineKind {
-    type Err = String;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "mock" => Ok(Self::Mock),
-            "xasr" | "x-asr" | "local" => Ok(Self::Xasr),
-            "cloud" => Ok(Self::Cloud),
-            "auto" => Ok(Self::Auto),
-            other => Err(format!(
-                "unknown engine '{other}' (expected: mock, xasr, auto, cloud)"
-            )),
-        }
-    }
 }
 
 /// Commit delivery backend.
@@ -76,13 +33,13 @@ impl CommitMode {
     }
 }
 
-impl fmt::Display for CommitMode {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl std::fmt::Display for CommitMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.as_str())
     }
 }
 
-impl FromStr for CommitMode {
+impl std::str::FromStr for CommitMode {
     type Err = String;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
@@ -134,7 +91,7 @@ pub enum Command {
         #[serde(default = "default_mode")]
         mode: String,
         #[serde(default)]
-        engine: Option<EngineKind>,
+        engine: Option<String>,
         #[serde(default = "default_true")]
         allow_twopass: bool,
     },
@@ -162,14 +119,24 @@ pub enum Command {
         #[serde(default = "default_tail_pad_ms")]
         tail_pad_ms: u32,
         #[serde(default)]
-        engine: Option<EngineKind>,
+        engine: Option<String>,
         #[serde(default = "default_true")]
         allow_twopass: bool,
         /// Optional custom transcript override for the mock engine.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mock_text: Option<String>,
     },
+    History,
     Shutdown,
+}
+
+/// Recent in-memory transcript entry returned by `{"cmd":"history"}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryItem {
+    pub session_id: String,
+    pub text: String,
+    pub engine: String,
+    pub ts_us: u64,
 }
 
 /// Latency and audio metrics emitted with every `final` event.
@@ -231,12 +198,17 @@ pub enum Event {
         state: SessionState,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         active_session_id: Option<String>,
-        engine: EngineKind,
+        engine: String,
+        #[serde(default)]
+        available_engines: Vec<String>,
         commit_mode: CommitMode,
         resident_xasr: bool,
-        cloud_pool_state: String,
         uptime_ms: u64,
         sessions_completed: u64,
+        ts_us: u64,
+    },
+    History {
+        items: Vec<HistoryItem>,
         ts_us: u64,
     },
 }
@@ -327,7 +299,7 @@ mod tests {
     #[test]
     fn command_roundtrip_and_spec_compat() {
         let raw_start =
-            r#"{"cmd":"start","session_id":"u1","mode":"ptt","engine":"auto","allow_twopass":true}"#;
+            r#"{"cmd":"start","session_id":"u1","mode":"ptt","engine":"doubao","allow_twopass":true}"#;
         let cmd = Command::from_ndjson_line(raw_start).unwrap();
         match cmd {
             Command::Start {
@@ -338,7 +310,7 @@ mod tests {
             } => {
                 assert_eq!(session_id.as_deref(), Some("u1"));
                 assert_eq!(mode, "ptt");
-                assert_eq!(engine, Some(EngineKind::Auto));
+                assert_eq!(engine.as_deref(), Some("doubao"));
                 assert!(allow_twopass);
             }
             _ => panic!("expected Start"),
@@ -352,7 +324,7 @@ mod tests {
             lead_silence_ms: 100,
             trail_silence_ms: 200,
             tail_pad_ms: 800,
-            engine: Some(EngineKind::Xasr),
+            engine: Some("xasr".into()),
             allow_twopass: true,
             mock_text: None,
         };
