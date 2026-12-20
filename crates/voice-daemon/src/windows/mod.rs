@@ -9,13 +9,13 @@ extern "C" {
     fn lv_error() -> u32;
     fn notice(text: *const u16);
     fn control(stop: i32) -> i32;
-    fn register_trigger(key: u32) -> i32;
+    fn start_receiver(key: u32) -> i32;
     fn next_press() -> i32;
     fn mic_open() -> i32;
     fn mic_read(dst: *mut i16, flush: i32) -> i32;
     fn mic_close();
     fn recording(toggle: i32) -> i32;
-    fn rebind(key: u32) -> i32;
+    fn publish_key(key: u32) -> i32;
     fn open_settings() -> i32;
     fn settings_requested() -> i32;
 }
@@ -184,10 +184,11 @@ fn dictate(
     show: bool,
 ) -> Result<(), &'static str> {
     stats::report(0, 0, 0, 0);
+    let output = output::Output::begin().map_err(|_| report_failure(stats::BEGIN_FAILED, 0, 0))?;
+    stats::report(stats::INLINE, 0, 0, 0);
     let mic = Mic::open().inspect_err(|_| stats::report(stats::MIC_FAILED, 0, 0, 0))?;
     ui.seq += 1;
     ui.state("recording");
-    let mut output: Option<output::Output> = None;
     let mut updates = 0u32;
     let mut applied = 0u32;
 
@@ -200,6 +201,9 @@ fn dictate(
     let mut active = false;
     loop {
         let state = unsafe { recording(toggle as i32) };
+        if state == -2 {
+            return Err(report_failure(stats::UPDATE_FAILED, updates, applied));
+        }
         if state < 0 {
             stats::report(stats::CANCELLED, updates, applied, 0);
             ui.state("idle");
@@ -221,21 +225,6 @@ fn dictate(
             ui.send(json!({"ev":"audio_level","rms":rms,"vad":rms>0.008}));
             buffered.extend_from_slice(chunk);
             if buffered.len() >= 3200 || active || state == 0 {
-                if output.is_none() {
-                    let channel = output::Output::begin()
-                        .map_err(|_| report_failure(stats::BEGIN_FAILED, 0, 0))?;
-                    stats::report(
-                        if channel.is_inline() {
-                            stats::INLINE
-                        } else {
-                            stats::FINAL_ONLY
-                        },
-                        0,
-                        0,
-                        0,
-                    );
-                    output = Some(channel);
-                }
                 active = true;
                 let results = engine
                     .push_pcm(&buffered)
@@ -251,24 +240,14 @@ fn dictate(
                 buffered.clear();
                 if let Some(update) = results.last() {
                     updates += results.len() as u32;
-                    let channel = output.as_ref().ok_or("commit_failed")?;
                     let clean: String = update.text.chars().filter(|c| !c.is_control()).collect();
-                    if show && channel.is_inline() && !clean.is_empty() {
-                        channel
+                    if show && !clean.is_empty() {
+                        output
                             .update(&clean)
                             .map_err(|_| report_failure(stats::UPDATE_FAILED, updates, applied))?;
                         applied += 1;
                     }
-                    stats::report(
-                        if channel.is_inline() {
-                            stats::INLINE
-                        } else {
-                            stats::FINAL_ONLY
-                        },
-                        updates,
-                        applied,
-                        0,
-                    );
+                    stats::report(stats::INLINE, updates, applied, 0);
                     ui.send(json!({"ev":"partial","text":update.text,"engine":engine.name()}));
                 }
             }
@@ -287,33 +266,16 @@ fn dictate(
         .map_err(|e| e.code)?;
     let text: String = result.text.chars().filter(|c| !c.is_control()).collect();
     if !text.trim().is_empty() {
-        let channel = output.ok_or("commit_failed")?;
-        let inline = channel.is_inline();
-        if channel
+        output
             .commit(&text)
-            .map_err(|_| report_failure(stats::COMMIT_FAILED, updates, applied))?
-        {
-            stats::report(
-                if inline {
-                    stats::INLINE_DONE
-                } else {
-                    stats::FINAL_ONLY_DONE
-                },
-                updates,
-                applied,
-                0,
-            );
-            ui.history.insert(
-                0,
-                json!({"session_id":ui.seq.to_string(),"text":text,"engine":engine.name()}),
-            );
-            ui.history.truncate(20);
-            ui.send(
-                json!({"ev":"final","text":text,"engine":engine.name(),"metrics":result.metrics}),
-            );
-        } else {
-            stats::report(stats::CANCELLED, updates, applied, 0);
-        }
+            .map_err(|_| report_failure(stats::COMMIT_FAILED, updates, applied))?;
+        stats::report(stats::INLINE_DONE, updates, applied, 0);
+        ui.history.insert(
+            0,
+            json!({"session_id":ui.seq.to_string(),"text":text,"engine":engine.name()}),
+        );
+        ui.history.truncate(20);
+        ui.send(json!({"ev":"final","text":text,"engine":engine.name(),"metrics":result.metrics}));
     } else {
         stats::report(stats::EMPTY, updates, applied, 0);
     }
@@ -323,8 +285,8 @@ fn dictate(
 fn serve(engine: &mut dyn AsrEngine) -> Result<(), String> {
     let mut config = load_settings();
     let mut key = hotkey(&config);
-    if unsafe { register_trigger(0x6f + key) } == 0 {
-        return Err(format!("语音输入已启动，或 F{key} 已被占用"));
+    if unsafe { start_receiver(0x6f + key) } == 0 {
+        return Err("语音输入已启动或无法启动".to_owned());
     }
     let mut ui = Ui {
         pill: launch("pill")?,
@@ -349,10 +311,10 @@ fn serve(engine: &mut dyn AsrEngine) -> Result<(), String> {
             if next != config {
                 let k = hotkey(&next);
                 if k != key {
-                    if unsafe { rebind(0x6f + k) } != 0 {
+                    if unsafe { publish_key(0x6f + k) } != 0 {
                         key = k
                     } else {
-                        alert(&format!("F{k} 已被占用，仍使用 F{key}"))
+                        alert(&format!("快捷键更新失败，仍使用 F{key}"))
                     }
                 }
                 config = next;

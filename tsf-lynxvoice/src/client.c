@@ -33,6 +33,16 @@ static int failed(HRESULT hr) {
     failure = hr;
     return 0;
 }
+// Check the real transport between writes. A disappearing editor cannot
+// post key-up or cancel, and diagnostics are optional.
+int lv_alive(void) {
+    if (channel == INVALID_HANDLE_VALUE)
+        return failed(E_HANDLE);
+    if (PeekNamedPipe(channel, NULL, 0, NULL, NULL, NULL))
+        return 1;
+    operation = LV_WAIT;
+    return failed(HRESULT_FROM_WIN32(GetLastError()));
+}
 void lv_close(void) {
     if (trace) {
         closed_reason = (DWORD)*trace;

@@ -1,4 +1,5 @@
 #include "composition.h"
+#include "keys.h"
 #include "diagnostics.h"
 #include <sddl.h>
 #include <cwchar>
@@ -49,12 +50,15 @@ HANDLE open_pipe() {
 class Service final : public Object,
                       public ITfTextInputProcessorEx,
                       public ITfDisplayAttributeProvider,
-                      public ITfThreadFocusSink {
+                      public ITfThreadFocusSink,
+                      public ITfKeyEventSink,
+                      public ITfKeyTraceEventSink {
+    VoiceKeys trigger;
     ComPtr<ITfThreadMgr> manager;
     ComPtr<Composition> transaction;
     TfClientId client = TF_CLIENTID_NULL;
     TfGuidAtom attribute = TF_INVALID_GUIDATOM;
-    DWORD sink = TF_INVALID_COOKIE;
+    DWORD sink = TF_INVALID_COOKIE, keyTrace = TF_INVALID_COOKIE;
     HWND window = nullptr;
     HANDLE pipe = INVALID_HANDLE_VALUE;
     bool connected = false, complete = false, polling = false, focused = false;
@@ -103,6 +107,12 @@ class Service final : public Object,
         if (connected && pipe != INVALID_HANDLE_VALUE)
             DisconnectNamedPipe(pipe);
         connected = false;
+        // An editor may end composition before key-up. Notify the recorder
+        // even when it is still waiting for its first recognition result.
+        if (complete)
+            trigger.finish();
+        else
+            trigger.abort();
         complete = false;
         if (window && focused)
             SetTimer(window, timer_id, 80, nullptr);
@@ -132,6 +142,8 @@ class Service final : public Object,
         ComPtr<ITfContext> ctx;
         CHECK(current(&ctx));
         if (op == LV_BEGIN && !n && !transaction) {
+            if (!trigger.accept(ctx.Get()))
+                return TF_E_DISCONNECTED;
             ComPtr<Composition> t;
             t.Attach(new (std::nothrow) Composition(ctx.Get(), client, attribute));
             if (!t)
@@ -163,6 +175,7 @@ class Service final : public Object,
         if (pipe == INVALID_HANDLE_VALUE || !focused)
             return;
         if (!connected) {
+            trigger.refresh();
             if (!ConnectNamedPipe(pipe, nullptr) && GetLastError() != ERROR_PIPE_CONNECTED)
                 return;
             connected = true;
@@ -230,6 +243,10 @@ class Service final : public Object,
         if (iid == IID_IUnknown || iid == __uuidof(ITfTextInputProcessor) ||
             iid == __uuidof(ITfTextInputProcessorEx))
             *pp = static_cast<ITfTextInputProcessorEx *>(this);
+        else if (iid == __uuidof(ITfKeyTraceEventSink))
+            *pp = static_cast<ITfKeyTraceEventSink *>(this);
+        else if (iid == __uuidof(ITfKeyEventSink))
+            *pp = static_cast<ITfKeyEventSink *>(this);
         else if (iid == __uuidof(ITfThreadFocusSink))
             *pp = static_cast<ITfThreadFocusSink *>(this);
         else if (iid == __uuidof(ITfDisplayAttributeProvider))
@@ -293,6 +310,11 @@ class Service final : public Object,
         if (SUCCEEDED(hr))
             hr = source->AdviseSink(__uuidof(ITfThreadFocusSink),
                                     static_cast<ITfThreadFocusSink *>(this), &sink);
+        if (SUCCEEDED(hr))
+            hr = source->AdviseSink(__uuidof(ITfKeyTraceEventSink),
+                                    static_cast<ITfKeyTraceEventSink *>(this), &keyTrace);
+        if (SUCCEEDED(hr))
+            hr = trigger.advise(tm, id, this);
         if (FAILED(hr)) {
             Deactivate();
             return hr;
@@ -302,6 +324,56 @@ class Service final : public Object,
             return OnSetThreadFocus();
         return S_OK;
     }
+    HRESULT STDMETHODCALLTYPE OnKeyTraceDown(WPARAM key, LPARAM flags) override {
+        // The foreground keyboard TIP can own preserved-key dispatch. The
+        // thread manager also reports the physical edges to the speech TIP.
+        if (key == VK_ESCAPE && trigger.active()) {
+            trigger.handle(nullptr, escape_id);
+            return S_OK;
+        }
+        if (!trigger.is_trigger(key))
+            return S_OK;
+        if ((flags & (1L << 30)) ||
+            (GetKeyState(VK_SHIFT) & 0x8000) || (GetKeyState(VK_CONTROL) & 0x8000) ||
+            (GetKeyState(VK_MENU) & 0x8000) || (GetKeyState(VK_LWIN) & 0x8000) ||
+            (GetKeyState(VK_RWIN) & 0x8000))
+            return S_OK;
+        ComPtr<ITfContext> ctx;
+        const bool accepted = SUCCEEDED(current(&ctx)) && trigger.handle(ctx.Get(), press_id);
+        SetPropW(window, L"LynxVoice.LastTrigger", ULongToHandle(accepted ? 2 : 1));
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE OnKeyTraceUp(WPARAM key, LPARAM) override {
+        if (trigger.is_trigger(key)) {
+            if (!trigger.release())
+                disconnect(LV_ACK_FAILED);
+            SetPropW(window, L"LynxVoice.LastTrigger", ULongToHandle(trigger.active() ? 3 : 4));
+        }
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE OnSetFocus(BOOL) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE OnTestKeyDown(ITfContext *ctx, WPARAM key, LPARAM, BOOL *eaten) override {
+        *eaten = trigger.consumes(ctx, key);
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE OnTestKeyUp(ITfContext *, WPARAM, LPARAM, BOOL *eaten) override {
+        *eaten = FALSE;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE OnKeyDown(ITfContext *ctx, WPARAM key, LPARAM flags, BOOL *eaten) override {
+        return OnTestKeyDown(ctx, key, flags, eaten);
+    }
+    HRESULT STDMETHODCALLTYPE OnKeyUp(ITfContext *, WPARAM, LPARAM, BOOL *eaten) override {
+        *eaten = FALSE;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE OnPreservedKey(ITfContext *ctx, REFGUID id, BOOL *eaten) override {
+        *eaten = FALSE;
+        ComPtr<ITfContext> top;
+        if (SUCCEEDED(current(&top)) && ctx == top.Get())
+            *eaten = trigger.handle(ctx, id);
+        return S_OK;
+    }
     HRESULT STDMETHODCALLTYPE OnSetThreadFocus() override {
         if (!window || focused)
             return S_OK;
@@ -309,6 +381,7 @@ class Service final : public Object,
         if (pipe == INVALID_HANDLE_VALUE)
             return HRESULT_FROM_WIN32(GetLastError());
         focused = true;
+        trigger.refresh();
         SetTimer(window, timer_id, 80, nullptr);
         return S_OK;
     }
@@ -317,6 +390,7 @@ class Service final : public Object,
     }
     HRESULT stop_endpoint(LVReason reason) {
         focused = false;
+        trigger.suspend();
         if (window)
             KillTimer(window, timer_id);
         disconnect(reason);
@@ -329,8 +403,12 @@ class Service final : public Object,
         ComPtr<ITfSource> source;
         if (manager && sink != TF_INVALID_COOKIE && SUCCEEDED(manager.As(&source)))
             source->UnadviseSink(sink);
+        if (source && keyTrace != TF_INVALID_COOKIE)
+            source->UnadviseSink(keyTrace);
+        keyTrace = TF_INVALID_COOKIE;
         sink = TF_INVALID_COOKIE;
         stop_endpoint(LV_DEACTIVATED);
+        trigger.detach();
         if (window) {
             DestroyWindow(window);
             window = nullptr;

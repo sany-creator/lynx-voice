@@ -1,5 +1,7 @@
 #include "../src/composition.h"
+#include "../src/keys.h"
 #include <richedit.h>
+#include <olectl.h>
 #include <cstdio>
 #include <thread>
 #include <filesystem>
@@ -21,10 +23,13 @@
         }                                                                                          \
     } while (0)
 
+static unsigned aborts;
 static void pump() {
     MSG m;
     for (int i = 0; i < 20; i++) {
         while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
+            if (m.message == LV_ABORT && m.wParam == GetCurrentThreadId())
+                ++aborts;
             TranslateMessage(&m);
             DispatchMessageW(&m);
         }
@@ -47,6 +52,9 @@ int main(int argc, char **argv) {
     ComPtr<ITfThreadMgr> tm;
     VERIFY(CoCreateInstance(CLSID_TF_ThreadMgr, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&tm)));
     TfClientId client = 0;
+    HWND receiver = CreateWindowW(L"Static", LV_BROKER_NAME, 0, 0, 0, 0, 0, HWND_MESSAGE,
+                                  nullptr, nullptr, nullptr);
+    EXPECT(receiver && SetPropW(receiver, LV_KEY_PROP, ULongToHandle(VK_F8)));
     if (installed) {
         VERIFY(tm->Activate(&client));
     } else {
@@ -104,6 +112,14 @@ int main(int argc, char **argv) {
         EXPECT(service);
         EXPECT(reinterpret_cast<HMODULE>(GetClassLongPtrW(service, GCLP_HMODULE)) == installed_dll);
         puts("TSF STA running on editor thread");
+        ComPtr<ITfKeystrokeMgr> keyboard;
+        VERIFY(tm.As(&keyboard));
+        TF_PRESERVEDKEY k{VK_F8, 0};
+        BOOL bound = FALSE;
+        VERIFY(keyboard->IsPreservedKey(press_id, &k, &bound));
+        printf("TSF trigger registered=%d\n", bound);
+        if (focus)
+            EXPECT(bound);
         if (info && provider == service_id) {
             ComPtr<ITfCategoryMgr> categories;
             VERIFY(CoCreateInstance(CLSID_TF_CategoryMgr, nullptr, CLSCTX_INPROC_SERVER,
@@ -180,11 +196,89 @@ int main(int argc, char **argv) {
     VERIFY(make(service_id, IID_PPV_ARGS(&factory)));
     ComPtr<ITfTextInputProcessor> tip;
     VERIFY(factory->CreateInstance(nullptr, IID_PPV_ARGS(&tip)));
-    VERIFY(tip->Activate(tm.Get(), client));
+    EXPECT(FindWindowExW(HWND_MESSAGE, nullptr, L"Static", LV_BROKER_NAME) == receiver);
+    ComPtr<ITfClientId> ids;
+    VERIFY(tm.As(&ids));
+    TfClientId serviceClient;
+    VERIFY(ids->GetClientId(service_id, &serviceClient));
+    ComPtr<ITfKeystrokeMgr> km;
+    VERIFY(tm.As(&km));
+    auto hr = tip->Activate(tm.Get(), serviceClient);
+    // RichEdit can load the installed copy even with TF_TMAE_NOACTIVATETIP.
+    // Replace only that copy’s sink on this isolated test thread.
+    if (hr == CONNECT_E_ADVISELIMIT) {
+        VERIFY(km->UnadviseKeyEventSink(serviceClient));
+        VERIFY(tip->Activate(tm.Get(), serviceClient));
+    } else {
+        VERIFY(hr);
+    }
     ComPtr<ITfThreadFocusSink> sink;
     VERIFY(tip.As(&sink));
     VERIFY(sink->OnSetThreadFocus());
     DWORD tid = GetCurrentThreadId();
+    // TF_TMAE_NOACTIVATETIP + a private desktop exclude real foreground
+    // dispatch. Check the registrations in TSF, then drive its COM sink.
+    ComPtr<ITfKeyEventSink> receiverSink;
+    VERIFY(tip.As(&receiverSink));
+    ComPtr<ITfKeyTraceEventSink> traceSink;
+    VERIFY(tip.As(&traceSink));
+    auto registered = [&](UINT vk) {
+        BOOL yes = FALSE;
+        TF_PRESERVEDKEY k{vk, 0};
+        return km->IsPreservedKey(press_id, &k, &yes) == S_OK && yes;
+    };
+    auto key = [&](ITfContext *context, REFGUID id) {
+        BOOL eaten = FALSE;
+        return receiverSink->OnPreservedKey(context, id, &eaten) == S_OK && eaten;
+    };
+    auto received = [&](UINT msg) {
+        MSG m{};
+        return PeekMessageW(&m, receiver, LV_PRESS, LV_ABORT, PM_REMOVE) &&
+               m.wParam == tid && m.message == msg;
+    };
+    auto press = [&]() {
+        return traceSink->OnKeyTraceDown(VK_F9, 1) == S_OK && received(LV_PRESS) &&
+               traceSink->OnKeyTraceUp(VK_F9, 0xc0000001) == S_OK && received(LV_RELEASE);
+    };
+    EXPECT(registered(VK_F8));
+    EXPECT(!key(nullptr, press_id));
+    SendMessageW(edit, EM_SETREADONLY, TRUE, 0);
+    EXPECT(!key(ctx.Get(), press_id));
+    BOOL eaten = TRUE;
+    VERIFY(traceSink->OnKeyTraceDown(VK_F8, 1));
+    VERIFY(receiverSink->OnTestKeyDown(ctx.Get(), VK_F8, 1, &eaten));
+    EXPECT(!eaten && !received(LV_PRESS));
+    SendMessageW(edit, EM_SETREADONLY, FALSE, 0);
+    EXPECT(!received(LV_PRESS));
+    ComPtr<ITfCompartmentMgr> cm;
+    VERIFY(ctx.As(&cm));
+    for (GUID id : {GUID_COMPARTMENT_KEYBOARD_DISABLED, GUID_COMPARTMENT_EMPTYCONTEXT}) {
+        ComPtr<ITfCompartment> compartment;
+        VERIFY(cm->GetCompartment(id, &compartment));
+        VARIANT disabled{};
+        disabled.vt = VT_I4;
+        disabled.lVal = 1;
+        VERIFY(compartment->SetValue(client, &disabled));
+        EXPECT(!key(ctx.Get(), press_id) && !received(LV_PRESS));
+        VERIFY(cm->ClearCompartment(client, id));
+    }
+    cm.Reset();
+    EXPECT(SetPropW(receiver, LV_KEY_PROP, ULongToHandle(VK_F9)));
+    pump();
+    EXPECT(!registered(VK_F8));
+    EXPECT(registered(VK_F9));
+    // Autorepeat cannot turn a held trigger into multiple sessions.
+    VERIFY(traceSink->OnKeyTraceDown(VK_F9, 1));
+    EXPECT(received(LV_PRESS));
+    VERIFY(receiverSink->OnTestKeyDown(ctx.Get(), VK_F9, 1, &eaten));
+    EXPECT(eaten);
+    VERIFY(receiverSink->OnTestKeyDown(ctx.Get(), VK_F8, 1, &eaten));
+    EXPECT(!eaten);
+    EXPECT(key(ctx.Get(), press_id) && !received(LV_PRESS));
+    VERIFY(traceSink->OnKeyTraceUp(VK_F9, 0xc0000001));
+    EXPECT(received(LV_RELEASE));
+    VERIFY(traceSink->OnKeyTraceUp(VK_F9, 0xc0000001));
+    EXPECT(!received(LV_RELEASE));
     std::atomic<int> phase = 0;
     std::thread broker([&]() {
         if (lv_begin(GetCurrentProcessId(), tid) != 1) {
@@ -227,6 +321,7 @@ int main(int argc, char **argv) {
     // Exercise both normal cancellation and loss of the broker.
     for (int mode = 0; mode < 3; ++mode) {
         phase = 0;
+        EXPECT(press());
         std::thread second([&]() {
             if (lv_begin(GetCurrentProcessId(), tid) != 1 || !lv_write(LV_UPDATE, L"预输入")) {
                 phase = -1;
@@ -246,8 +341,12 @@ int main(int argc, char **argv) {
         while (phase == 0)
             pump();
         bool shown = content(edit) == L"甲确认成功预输入乙";
-        if (mode == 2)
+        if (mode == 0) {
+            EXPECT(key(ctx.Get(), escape_id) && received(LV_ABORT));
+        } else if (mode == 2) {
             VERIFY(sink->OnKillThreadFocus());
+            EXPECT(!registered(VK_F9) && !key(ctx.Get(), press_id));
+        }
         if (phase == 1)
             phase = 2;
         while (phase == 2)
@@ -264,6 +363,11 @@ int main(int argc, char **argv) {
     VERIFY(ctx.As(&host));
     phase = 0;
     DWORD reason = 0;
+    // Hold the key through termination. The broker must stop even without
+    // another text update, and the later physical release must not restart it.
+    VERIFY(traceSink->OnKeyTraceDown(VK_F9, 1));
+    EXPECT(received(LV_PRESS));
+    const auto initialAborts = aborts;
     std::thread interrupted([&]() {
         if (lv_begin(GetCurrentProcessId(), tid) != 1 || !lv_write(LV_UPDATE, L"开始")) {
             phase = -1;
@@ -272,7 +376,7 @@ int main(int argc, char **argv) {
         phase = 1;
         while (phase == 1)
             Sleep(5);
-        bool delivered = lv_write(LV_UPDATE, L"开始输入");
+        bool delivered = lv_alive();
         reason = lv_reason();
         lv_close();
         phase = delivered ? -2 : 3;
@@ -287,6 +391,9 @@ int main(int argc, char **argv) {
         pump();
     interrupted.join();
     VERIFY(stop);
+    EXPECT(aborts == initialAborts + 1);
+    VERIFY(traceSink->OnKeyTraceUp(VK_F9, 0xc0000001));
+    EXPECT(!received(LV_RELEASE));
     printf("interruption: phase=%d source=%lu range=%lu delay=%lu focus=%lu reason=%08lx hr=%08lx\n",
            phase.load(), LV_REASON_SOURCE(reason), LV_REASON_RANGE(reason), LV_REASON_DELAY(reason),
            LV_REASON_FOCUS(reason), reason, lv_error());
@@ -295,8 +402,45 @@ int main(int argc, char **argv) {
     EXPECT(LV_REASON_SOURCE(reason) == LV_SOURCE_HOST || LV_REASON_OUTER(reason) == LV_SOURCE_HOST);
     EXPECT(LV_REASON_RANGE(reason) == LV_RANGE_ALIGNED);
     EXPECT(LV_REASON_FOCUS(reason) == 3);
+    // Toggle mode has already released the physical key. End the new
+    // session with no preedit updates at all (live text switched off).
+    EXPECT(press());
+    const auto beforeToggle = aborts;
+    phase = 0;
+    std::thread toggle([&]() {
+        if (lv_begin(GetCurrentProcessId(), tid) != 1 || !lv_alive()) {
+            phase = -1;
+            return;
+        }
+        phase = 1;
+        while (phase == 1)
+            Sleep(5);
+        bool stopped = !lv_alive();
+        lv_close();
+        phase = stopped ? 3 : -2;
+    });
+    while (phase == 0)
+        pump();
+    stop = phase == 1 ? host->TerminateComposition(nullptr) : E_FAIL;
+    pump();
+    if (phase == 1)
+        phase = 2;
+    toggle.join();
+    VERIFY(stop);
+    EXPECT(phase == 3 && aborts == beforeToggle + 1);
+    puts("Hold and toggle stop without another recognition update");
     host.Reset();
+    // The broker stopping must return the shortcut to the application.
+    RemovePropW(receiver, LV_KEY_PROP);
+    pump();
+    EXPECT(!registered(VK_F9));
+    EXPECT(!key(ctx.Get(), press_id));
     VERIFY(tip->Deactivate());
+    EXPECT(!registered(VK_F9));
+    traceSink.Reset();
+    receiverSink.Reset();
+    DestroyWindow(receiver);
+    km.Reset();
     sink.Reset();
     tip.Reset();
     factory.Reset();

@@ -28,7 +28,7 @@ lynx-voice status
 
 - **核心内核（跨平台 Rust）**：会话状态机、音频缓冲与端点控制、统一 `AsrEngine` 接口（当前内置纯 Rust 豆包流式引擎）以及统一 NDJSON 事件协议。
 - **UI 层（`lynx-rust`）**：复用同一套极简胶囊组件与状态驱动，仅由宿主 `lynx-host` 提供各平台的透明悬浮层能力。
-- **平台接入层** 使用 Linux 的 PipeWire 和 `fcitx5-lynxvoice`，或 Windows 的 WinMM 和 `tsf-lynxvoice`。Windows 在缺少文本服务端点时可通过 SendInput 一次性提交最终文字。
+- **平台接入层** 使用 Linux 的 PipeWire 和 `fcitx5-lynxvoice`，或 Windows 的 WinMM 和 `tsf-lynxvoice`。Windows 通过输入法接收快捷键，仅在可编辑的输入框内启动录音。
 
 ## 仓库结构
 

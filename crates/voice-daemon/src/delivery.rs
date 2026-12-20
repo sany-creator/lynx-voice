@@ -19,14 +19,12 @@ extern "C" {
 }
 
 pub const INLINE: u32 = 1;
-pub const FINAL_ONLY: u32 = 2;
 pub const BEGIN_FAILED: u32 = 3;
 pub const UPDATE_FAILED: u32 = 4;
 pub const COMMIT_FAILED: u32 = 5;
 pub const RECOGNITION_FAILED: u32 = 6;
 pub const CANCELLED: u32 = 7;
 pub const INLINE_DONE: u32 = 8;
-pub const FINAL_ONLY_DONE: u32 = 9;
 pub const EMPTY: u32 = 10;
 pub const MIC_FAILED: u32 = 11;
 
@@ -107,14 +105,12 @@ fn summary(word: u64) -> String {
     let (route, partials, applied, error) = unpack(word);
     let mode = match route {
         INLINE => "行内输入中",
-        FINAL_ONLY => "等待最终上屏",
         BEGIN_FAILED => "开始输入失败",
         UPDATE_FAILED => "行内更新失败",
         COMMIT_FAILED => "最终提交失败",
         RECOGNITION_FAILED => "语音识别失败",
         CANCELLED => "已取消或焦点已切换",
         INLINE_DONE => "行内输入完成",
-        FINAL_ONLY_DONE => "仅最终上屏",
         EMPTY => "没有识别到文字",
         MIC_FAILED => "录音失败",
         _ => "尚未建立会话",
