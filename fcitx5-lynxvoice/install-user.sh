@@ -21,30 +21,14 @@ install -m 644 "${BUILD_DIR}/lynxvoice.conf" "${ADDON_DIR}/lynxvoice.conf"
 
 if [ ! -f "${CONF_FILE}" ]; then
   cat >"${CONF_FILE}" <<'EOF'
-# LynxVoice Fcitx5 module configuration
-# Default TriggerKey=F8 avoids conflicting with fcitx5-vinput (Control_R) or Pinyin (Shift).
-# To switch to Control_R later (after disabling vinput's Control_R hotkey), set under [TriggerKey]:
-#   0=Control_R
 TriggerMode=Hold
 SocketPath=
-Engine=xasr
+Engine=auto
 ShowPreedit=True
 
 [TriggerKey]
 0=F8
 EOF
-  echo "Created starter config: ${CONF_FILE}"
-else
-  echo "Keeping existing config: ${CONF_FILE}"
 fi
 
-echo "Installed:"
-echo "  ${LIB_DIR}/fcitx5-lynxvoice.so"
-echo "  ${ADDON_DIR}/lynxvoice.conf"
-echo
-echo "Next steps:"
-echo "  1. Start voice-daemon in dry-run mode (so clipboard stays untouched):"
-echo "       voice-daemon --engine xasr --commit dry-run --socket \"\${XDG_RUNTIME_DIR:-/tmp}/lynx-voice.sock\""
-echo "  2. Reload fcitx5:"
-echo "       fcitx5 -r"
-echo "  3. Hold F8 to dictate (Escape cancels). To use Toggle mode, set TriggerMode=Toggle in ${CONF_FILE}."
+echo "安装完成。运行 lynx-voice 启动，随时可通过 lynx-voice settings 修改快捷键。"

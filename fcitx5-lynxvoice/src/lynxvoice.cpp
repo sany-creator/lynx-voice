@@ -111,6 +111,11 @@ void LynxVoiceAddon::reloadConfig() {
 }
 
 void LynxVoiceAddon::setConfig(const fcitx::RawConfig &config) {
+    // `getConfig()` intentionally exposes only the ExternalOption launcher button; ignore empty
+    // saves so `fcitx5-configtool` never clobbers `lynxvoice.conf`.
+    if (!config.hasSubItems()) {
+        return;
+    }
     const std::string prevSock = resolvedSocketPath();
     config_.load(config, true);
     fcitx::safeSaveAsIni(config_, fcitx::StandardPathsType::PkgConfig,
