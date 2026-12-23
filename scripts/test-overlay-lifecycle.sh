@@ -86,6 +86,8 @@ done
     "${VC}" --socket "${SOCK}" stop >/dev/null
     sleep 0.8
     grim "${TMP_DIR}/02-hide1.png"
+    # niri resets the layer while unmapped. Check pixels here and layer on remap.
+    cmp "${TMP_DIR}/00-hidden.png" "${TMP_DIR}/02-hide1.png"
 
     # Rapid taps + 20ms too_short
     for _ in 1 2 3; do
@@ -105,9 +107,10 @@ done
     assert_overlay_layer "show-2-after-rapid"
     grim "${TMP_DIR}/03-show2.png"
 
-    # Cancel then Show 3
+    # Interrupt the 150ms exit; the old timer must not hide Show 3.
     "${VC}" --socket "${SOCK}" cancel >/dev/null
-    sleep 0.25
+    sleep 0.06
+    assert_overlay_layer "during-exit"
     "${VC}" --socket "${SOCK}" start >/dev/null
     sleep 0.8
     assert_overlay_layer "show-3-after-cancel"
@@ -115,10 +118,9 @@ done
     "${VC}" --socket "${SOCK}" stop >/dev/null
     sleep 0.4
 
-    err_lines="$(grep -vE "^P [0-9]+ [0-9]+ [0-9]+ [0-9]+ [0-9]+$" "${TMP_DIR}/pill.log" || true)"
-    if [[ -n "${err_lines}" ]]; then
+    if [[ -s "${TMP_DIR}/pill.log" ]]; then
       echo "FAIL: unexpected pill.log output:" >&2
-      printf "%s\n" "${err_lines}" >&2
+      cat "${TMP_DIR}/pill.log" >&2
       exit 1
     fi
     echo "PASS: pill.log has 0 protocol/runtime errors"

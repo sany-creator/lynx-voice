@@ -59,15 +59,11 @@ pub fn handle_pill_action(action: PillAction, bridge: LynxBridge) {
             let mut s = APP_STATE.write();
             s.hide_gen = s.hide_gen.wrapping_add(1);
             drop(s);
-            set_pill_visible(true);
+            animate_pill(true, bridge.clone());
             ensure_dot_pulse_ticker(bridge);
         }
         PillAction::HideNow => {
-            let mut s = APP_STATE.write();
-            s.hide_gen = s.hide_gen.wrapping_add(1);
-            s.wave_gen = s.wave_gen.wrapping_add(1);
-            drop(s);
-            set_pill_visible(false);
+            animate_pill(false, bridge);
         }
         PillAction::HideAfter(delay_ms) => {
             let my_gen = {
@@ -75,28 +71,17 @@ pub fn handle_pill_action(action: PillAction, bridge: LynxBridge) {
                 s.hide_gen = s.hide_gen.wrapping_add(1);
                 s.hide_gen
             };
-            set_pill_visible(true);
+            animate_pill(true, bridge.clone());
 
             let _ = std::thread::Builder::new()
                 .name("lynx-voice-autohide".to_owned())
                 .spawn(move || {
                     std::thread::sleep(Duration::from_millis(delay_ms));
+                    let exit_bridge = bridge.clone();
                     let _ = bridge.post_with_context(move |_ctx, handler| {
                         handler.in_root_scope(move || {
-                            let should_hide = {
-                                let mut s = APP_STATE.write();
-                                if s.hide_gen == my_gen {
-                                    s.voice_state = VoiceState::Idle;
-                                    s.error_message.clear();
-                                    s.vad_active = false;
-                                    s.wave_gen = s.wave_gen.wrapping_add(1);
-                                    true
-                                } else {
-                                    false
-                                }
-                            };
-                            if should_hide {
-                                set_pill_visible(false);
+                            if APP_STATE.peek().hide_gen == my_gen {
+                                dismiss_pill_error(exit_bridge);
                             }
                         });
                         Ok(())
@@ -106,17 +91,90 @@ pub fn handle_pill_action(action: PillAction, bridge: LynxBridge) {
     }
 }
 
-/// Dismisses the error pill immediately when clicked.
-pub fn dismiss_pill_error() {
+pub fn dismiss_pill_error(bridge: LynxBridge) {
     {
         let mut s = APP_STATE.write();
-        s.hide_gen = s.hide_gen.wrapping_add(1);
-        s.wave_gen = s.wave_gen.wrapping_add(1);
+        if s.voice_state != VoiceState::Error {
+            return;
+        }
         s.voice_state = VoiceState::Idle;
         s.error_message.clear();
         s.vad_active = false;
     }
-    set_pill_visible(false);
+    animate_pill(false, bridge);
+}
+
+#[derive(Clone, Copy)]
+pub struct PillMotion {
+    pub opacity: f32,
+    pub y: f32,
+    visible: bool,
+    generation: u64,
+}
+
+pub static PILL_MOTION: GlobalSignal<PillMotion> = GlobalSignal::new(|| {
+    let visible = INITIAL_STATE
+        .get()
+        .is_some_and(|s| s.voice_state != VoiceState::Idle);
+    PillMotion {
+        opacity: if visible { 1.0 } else { 0.0 },
+        y: if visible { 0.0 } else { 8.0 },
+        visible,
+        generation: 0,
+    }
+});
+
+fn animate_pill(show: bool, bridge: LynxBridge) {
+    if !show {
+        let mut s = APP_STATE.write();
+        s.hide_gen = s.hide_gen.wrapping_add(1);
+        s.wave_gen = s.wave_gen.wrapping_add(1);
+    }
+    let from = *PILL_MOTION.peek();
+    if from.visible == show {
+        return;
+    }
+    let generation = from.generation.wrapping_add(1);
+    *PILL_MOTION.write() = PillMotion {
+        visible: show,
+        generation,
+        ..from
+    };
+    if show {
+        set_pill_visible(true);
+    }
+    std::thread::spawn(move || {
+        let start = std::time::Instant::now();
+        let duration = if show { 0.2 } else { 0.15 };
+        loop {
+            std::thread::sleep(Duration::from_millis(16));
+            let t = (start.elapsed().as_secs_f32() / duration).min(1.0);
+            let result = bridge.post_with_context(move |_ctx, handler| {
+                handler.in_root_scope(move || {
+                    if PILL_MOTION.peek().generation != generation {
+                        return;
+                    }
+                    let mut frame = PILL_MOTION.write();
+                    if show {
+                        let u = 1.0 - t;
+                        frame.opacity = 1.0 - (1.0 - from.opacity) * u * u;
+                        frame.y = from.y * u * u * (1.9 * u - 0.9);
+                    } else if t < 1.0 {
+                        frame.opacity = from.opacity * (1.0 - t * t);
+                        frame.y = from.y + (4.0 - from.y) * t * t;
+                    } else {
+                        frame.opacity = 0.0;
+                        frame.y = 8.0;
+                        set_pill_visible(false);
+                    }
+                });
+                Ok(())
+            });
+            if result.is_err() || t >= 1.0 {
+                break;
+            }
+        }
+    });
 }
 
 /// Flips the recording indicator dot's target state every `800ms` so CSS
@@ -142,10 +200,8 @@ pub fn ensure_dot_pulse_ticker(bridge: LynxBridge) {
                 let posted = bridge.post_with_context(move |_ctx, handler| {
                     handler.in_root_scope(move || {
                         let mut s = APP_STATE.write();
-                        let alive = matches!(
-                            s.voice_state,
-                            VoiceState::Listening | VoiceState::Streaming
-                        );
+                        let alive =
+                            matches!(s.voice_state, VoiceState::Listening | VoiceState::Streaming);
                         if alive {
                             s.dot_bright = !s.dot_bright;
                         } else {

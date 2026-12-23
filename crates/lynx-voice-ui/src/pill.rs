@@ -10,7 +10,7 @@
 use lynx_dioxus::prelude::*;
 
 use crate::model::{AppState, VoiceState, bar_height_px_f32, dot_opacity, format_elapsed};
-use crate::state::{APP_STATE, dismiss_pill_error};
+use crate::state::{APP_STATE, PILL_MOTION, dismiss_pill_error};
 use crate::theme::{
     CANVAS_BG, FONT_FAMILY, PILL_BORDER_NEUTRAL, PILL_SHADOW, PILL_SURFACE_BOT, PILL_SURFACE_TOP,
     PILL_TIMER_FG, PILL_WAVE_PEAK, PILL_WAVE_QUIET, PILL_WAVE_SIDE, SEMANTIC_ERROR,
@@ -27,16 +27,22 @@ pub fn PillWindow() -> Element {
         CANVAS_BG
     };
 
-    // Zero startup flash: render an empty transparent canvas while Idle.
-    if state.voice_state == VoiceState::Idle {
-        return rsx! {
-            div {
-                width: "100%",
-                height: "100%",
-                background_color: "{root_bg}",
-            }
-        };
-    }
+    // Keep the transition target mounted and retain the last rendered card during exit.
+    let last_card = use_hook(|| std::rc::Rc::new(std::cell::RefCell::new(None)));
+    let motion = *PILL_MOTION.read();
+    let opacity = motion.opacity;
+    let y = motion.y;
+    let scale = 1.0 - y / 80.0;
+    let card = if state.voice_state != VoiceState::Idle {
+        let card = rsx! { OverlayPillCard { state, embedded: false } };
+        *last_card.borrow_mut() = Some(card.clone());
+        Some(card)
+    } else if opacity > 0.0 {
+        last_card.borrow().clone()
+    } else {
+        last_card.borrow_mut().take();
+        None
+    };
 
     rsx! {
         div {
@@ -52,7 +58,11 @@ pub fn PillWindow() -> Element {
             padding_left: "36px",
             padding_right: "36px",
 
-            OverlayPillCard { state, embedded: false }
+            div {
+                opacity: "{opacity:.3}",
+                transform: "translateY({y:.2}px) scale({scale:.4})",
+                {card}
+            }
         }
     }
 }
@@ -60,6 +70,7 @@ pub fn PillWindow() -> Element {
 /// Reusable stadium capsule rendered standalone in Pill mode.
 #[component]
 pub fn OverlayPillCard(state: AppState, embedded: bool) -> Element {
+    let bridge = use_lynx_bridge();
     let vs = state.voice_state;
     let box_shadow = if state.transparent && !state.soft_shadow {
         "none"
@@ -210,7 +221,7 @@ pub fn OverlayPillCard(state: AppState, embedded: bool) -> Element {
                     justify_content: "center",
                     onclick: move |_| {
                         if !embedded {
-                            dismiss_pill_error();
+                            dismiss_pill_error(bridge.clone());
                         }
                     },
 
