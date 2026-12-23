@@ -149,6 +149,7 @@ pub enum DaemonEvent {
         fallback: Option<String>,
     },
     Status {
+        session_id: Option<String>,
         state: VoiceState,
         engine: Option<String>,
     },
@@ -294,7 +295,12 @@ pub fn parse_event_line(line: &str) -> Option<DaemonEvent> {
         "status" => {
             let state = map_daemon_state(v.get("state")?.as_str()?);
             let engine = v.get("engine").and_then(Value::as_str).map(str::to_owned);
-            Some(DaemonEvent::Status { state, engine })
+            let session_id = v["active_session_id"].as_str().map(str::to_owned);
+            Some(DaemonEvent::Status {
+                state,
+                engine,
+                session_id,
+            })
         }
         "history" => {
             let arr = v.get("items")?.as_array()?;
@@ -314,6 +320,43 @@ pub fn parse_event_line(line: &str) -> Option<DaemonEvent> {
         }
         _ => None,
     }
+}
+
+/// Wait for the recording to stop before letting Settings take keyboard focus.
+#[cfg(unix)]
+pub fn open_settings(socket: PathBuf, session: String) -> std::io::Result<()> {
+    let mut stream = UnixStream::connect(&socket)?;
+    let cancel = serde_json::json!({"cmd":"cancel","session_id":session});
+    writeln!(stream, "{cancel}\n{{\"cmd\":\"status\"}}")?;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        reader.get_ref().set_read_timeout(Some(remaining))?;
+        line.clear();
+        if reader.read_line(&mut line)? == 0 {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        let ev: Value = serde_json::from_str(&line)?;
+        match ev["ev"].as_str() {
+            Some("status" | "state") if ev["state"] == "idle" => break,
+            Some("status") if ev["active_session_id"] != session => return Ok(()),
+            Some("state") if ev["session_id"].is_string() && ev["session_id"] != session => {
+                return Ok(());
+            }
+            _ => {}
+        }
+    }
+    let mut child = std::process::Command::new(std::env::current_exe()?)
+        .args(["--mode", "settings", "--ipc"])
+        .arg(socket)
+        .spawn()?;
+    child.wait()?;
+    Ok(())
 }
 
 /// Spawns the IPC subscriber loop with short auto-reconnect backoff.

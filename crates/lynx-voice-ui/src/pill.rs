@@ -33,6 +33,11 @@ pub fn PillWindow() -> Element {
     let opacity = motion.opacity;
     let y = motion.y;
     let scale = 1.0 - y / 80.0;
+    let session = match state.voice_state {
+        VoiceState::Listening | VoiceState::Streaming => state.active_session_id.clone(),
+        _ => None,
+    };
+    let exiting = state.voice_state == VoiceState::Idle && opacity > 0.0;
     let card = if state.voice_state != VoiceState::Idle {
         let card = rsx! { OverlayPillCard { state, embedded: false } };
         *last_card.borrow_mut() = Some(card.clone());
@@ -62,6 +67,131 @@ pub fn PillWindow() -> Element {
                 opacity: "{opacity:.3}",
                 transform: "translateY({y:.2}px) scale({scale:.4})",
                 {card}
+                if cfg!(unix) && crate::state::ipc_socket_path().is_some() {
+                    SettingsShortcut { session, exiting }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Default, Clone, Copy)]
+struct Hover {
+    inside: bool,
+    generation: u64,
+    progress: f32,
+}
+
+fn hover(mut hover: Signal<Hover, SyncStorage>, inside: bool, bridge: LynxBridge) {
+    let from = *hover.peek();
+    if from.inside == inside {
+        return;
+    }
+    let generation = from.generation.wrapping_add(1);
+    hover.set(Hover {
+        inside,
+        generation,
+        ..from
+    });
+    let target = if inside { 1.0 } else { 0.0 };
+    if from.progress == target {
+        return;
+    }
+    std::thread::spawn(move || {
+        use std::time::Duration;
+        if from.progress == 0.0 || !inside {
+            std::thread::sleep(Duration::from_millis(if inside { 1000 } else { 300 }));
+        }
+        for step in 1..=9 {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let _ = bridge.post_with_context(move |_ctx, handler| {
+                handler.in_root_scope(move || {
+                    if let Ok(mut h) = hover.try_write()
+                        && h.generation == generation
+                    {
+                        let t = step as f32 / 9.0;
+                        h.progress = target + (from.progress - target) * (1.0 - t).powi(2);
+                        let _ = tx.send(());
+                    }
+                });
+                Ok(())
+            });
+            if rx.recv_timeout(Duration::from_secs(1)).is_err() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(16));
+        }
+    });
+}
+
+#[component]
+fn SettingsShortcut(session: Option<String>, exiting: bool) -> Element {
+    let bridge = use_lynx_bridge();
+    let enter = bridge.clone();
+    let mut h = use_signal_sync(Hover::default);
+    // Keep pointer targets mounted across unmap/remap. Invalidate pending hover
+    // callbacks when the recording changes, including interrupted exits.
+    use_effect(use_reactive((&session, &exiting), move |(_, exiting)| {
+        if !exiting {
+            let generation = h.peek().generation.wrapping_add(1);
+            h.set(Hover { generation, ..Hover::default() });
+        }
+    }));
+    let enabled = session.is_some();
+    let p = if enabled || exiting { h.read().progress } else { 0.0 };
+    let left = if enabled || exiting { 0 } else { -500 };
+    let button_left = if p > 0.0 { 172 } else { -500 };
+    let width = if p > 0.0 { 208 } else { 164 };
+    let x = 8.0 * (p - 1.0);
+    rsx! {
+        div {
+            position: "absolute", left: "{left}px", top: "0px",
+            width: "{width}px", height: "38px",
+            background_color: "transparent",
+            onmouseenter: move |_| if enabled { hover(h, true, enter.clone()); },
+            onmouseleave: move |_| hover(h, false, bridge.clone()),
+            div {
+                position: "absolute", left: "{button_left}px", top: "1px",
+                width: "36px", height: "36px", border_radius: "18px",
+                background_image: "linear-gradient(180deg, {PILL_SURFACE_TOP}, {PILL_SURFACE_BOT})",
+                border_width: "1px", border_style: "solid", border_color: "{PILL_BORDER_NEUTRAL}",
+                display: "flex", align_items: "center", justify_content: "center",
+                opacity: "{p:.3}", transform: "translateX({x:.2}px)",
+                onclick: move |_| {
+                    #[cfg(unix)]
+                    if p > 0.0 && let (Some(path), Some(id)) = (crate::state::ipc_socket_path(), session.clone()) {
+                        let state = APP_STATE.peek();
+                        if !matches!(state.voice_state, VoiceState::Listening | VoiceState::Streaming)
+                            || state.active_session_id.as_ref() != Some(&id) {
+                            return;
+                        }
+                        std::thread::spawn(move || {
+                            if crate::ipc::open_settings(path, id).is_err() {
+                                eprintln!("无法打开设置");
+                            }
+                        });
+                    }
+                },
+                div {
+                    width: "16px", height: "12px",
+                    for (top, knob) in [(0, 3), (7, 8)] {
+                        div {
+                            position: "absolute", top: "{top}px", left: "0px",
+                            width: "16px", height: "5px",
+                            div {
+                                position: "absolute", top: "2px", left: "0px",
+                                width: "16px", height: "1px", border_radius: "0.5px",
+                                background_color: "{PILL_WAVE_SIDE}",
+                            }
+                            div {
+                                position: "absolute", top: "0px", left: "{knob}px",
+                                width: "5px", height: "5px", border_radius: "2.5px",
+                                background_color: "{PILL_SURFACE_TOP}",
+                                border_width: "1px", border_style: "solid", border_color: "{PILL_WAVE_SIDE}",
+                            }
+                        }
+                    }
+                }
             }
         }
     }

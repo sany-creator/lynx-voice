@@ -95,3 +95,18 @@ lynx-voice-ui [--mode pill|dashboard] [--state idle|listening|streaming|correcti
 透明录音提示通过 `HostCapabilities` 查询 `WindowPresentation::Overlay` 支持情况。支持时通过 `WindowPresentation::Overlay(OverlayConfig { anchor })` 同时指定悬浮窗及其位置，并独立关闭边框和键盘聚焦。默认在屏幕底部向内偏移 8 个逻辑像素。设置界面和非透明预览保持普通窗口。
 
 Linux 的原生悬浮层需要 EGL 和 Wayland Layer Shell。缺少该能力时，应用选择由系统定位的普通窗口，实际位置、层级和隐藏行为受桌面环境限制。使用 `scripts/test-overlay-lifecycle.sh` 在隔离的 niri 会话中验证原生悬浮层。
+
+### 设置按钮与鼠标离开事件
+
+录音时悬停一秒显示设置按钮。点击后按会话 ID 取消录音，等待服务空闲再打开设置。悬停区域、按钮和图标子节点在窗口隐藏期间保持挂载；只更新位置和透明度。会话切换时使旧的悬停计时器失效。
+
+这个约束来自 Linux SDK `lynx-sdk-fb3beae2-1e73d636` 的两份崩溃转储。窗口隐藏时，即使鼠标没动，`PointerEvent::ToLegacyEvent` 也会把 `kRemoveEvent` 转成坐标为零的 `kCancel`。`MouseRegionManager::HandleEvent` 随后向此前命中的控件发送 `MouseLeave`。两份转储都显示，`BaseView::OnMouseEvent` 调用 `GetPointBySelf` 沿父节点递归计算坐标时，子节点已脱离界面树，父节点的虚函数表指针已失效。两组父子尺寸分别对应按钮与悬停区、图标内圆与图标容器。具体释放顺序尚未复现。调试时应同时检查命中节点和父节点的生命周期。
+
+回归测试需要 `dbus-python` 和默认的 1280×720 隔离显示器。在仓库根目录运行：
+
+```bash
+scripts/run-in-isolated-wayland.sh --log target/settings-regression.log --delay-secs 16 -- python scripts/test-overlay-settings.py
+grep 'PASS: settings cycle' target/settings-regression.log
+```
+
+确认三轮均通过。测试使用模拟录音，点击后将鼠标保持在按钮上，等待设置窗口出现再关闭。悬浮窗由测试单独启动，逐轮验证同一进程存活，避免自动拉起掩盖崩溃。

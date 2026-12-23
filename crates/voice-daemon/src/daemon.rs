@@ -889,6 +889,9 @@ pub fn run_daemon(cfg: DaemonConfig) -> io::Result<()> {
         if shutdown.load(Ordering::Acquire) || SIGNAL_SHUTDOWN.load(Ordering::Acquire) {
             break;
         }
+        if let Some(ui) = &mut ui_supervisor {
+            ui.check(&cfg.socket_path, cfg.ui_bin.as_deref());
+        }
         match listener.accept() {
             Ok((stream, _addr)) => {
                 let _ = stream.set_nonblocking(false);

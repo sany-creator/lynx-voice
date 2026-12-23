@@ -43,6 +43,8 @@ fn open_pill_log() -> Option<std::fs::File> {
 
 pub struct UiSupervisor {
     child: Child,
+    started: Instant,
+    retry_delay: Duration,
 }
 
 impl UiSupervisor {
@@ -76,12 +78,36 @@ impl UiSupervisor {
         match cmd.spawn() {
             Ok(child) => {
                 eprintln!("[daemon] spawned pill UI pid={} ({})", child.id(), ui_bin.display());
-                Some(Self { child })
+                Some(Self {
+                    child,
+                    started: Instant::now(),
+                    retry_delay: Duration::from_secs(1),
+                })
             }
             Err(err) => {
                 eprintln!("[daemon] failed to spawn pill UI ({}): {err}", ui_bin.display());
                 None
             }
+        }
+    }
+
+    pub fn check(&mut self, socket: &Path, bin: Option<&Path>) {
+        if self.started.elapsed() < self.retry_delay {
+            return;
+        }
+        if let Ok(Some(status)) = self.child.try_wait() {
+            eprintln!("[daemon] indicator exited ({status}); restarting");
+            let delay = if self.started.elapsed() >= Duration::from_secs(60) {
+                Duration::from_secs(1)
+            } else {
+                (self.retry_delay * 2).min(Duration::from_secs(30))
+            };
+            if let Some(next) = Self::spawn(socket, bin) {
+                *self = next;
+            } else {
+                self.started = Instant::now();
+            }
+            self.retry_delay = delay;
         }
     }
 

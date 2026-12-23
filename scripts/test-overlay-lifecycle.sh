@@ -47,7 +47,7 @@ done
 
 "${ROOT_DIR}/scripts/run-in-isolated-wayland.sh" \
   --log "${TMP_DIR}/ui.log" \
-  --delay-secs 12 \
+  --delay-secs 15 \
   -- bash -euo pipefail -c '
     SOCK="$1"; TMP_DIR="$2"; VC="$3"; UI="$4"
 
@@ -134,7 +134,22 @@ done
       fi
       echo "PASS: ${f} rendered (${s_bytes}B vs hidden ${h_bytes}B)"
     done
-  ' _ "${SOCK}" "${TMP_DIR}" "${VC_BIN}" "${UI_BIN}"
+
+    # A crashed indicator must recover without restarting the recording service.
+    kill "$UPID"
+    wait "$UPID" || true
+    trap - EXIT
+    "$5" --engine mock --commit dry-run --socket "${TMP_DIR}/supervised.sock" --ui-bin "$UI" >"${TMP_DIR}/supervised.log" 2>&1 &
+    supervisor=$!
+    trap "kill $supervisor; wait $supervisor || true" EXIT
+    sleep 0.6
+    assert_overlay_layer "supervised"
+    kill -KILL "$(pgrep -P "$supervisor" -x lynx-voice-ui)"
+    sleep 1.6
+    assert_overlay_layer "recovered"
+    "${VC}" --socket "${TMP_DIR}/supervised.sock" status >/dev/null
+    test ! -s "${XDG_RUNTIME_DIR}/lynx-voice-logs/pill.log"
+  ' _ "${SOCK}" "${TMP_DIR}" "${VC_BIN}" "${UI_BIN}" "${VD_BIN}"
 
 cat "${TMP_DIR}/ui.log" || true
 echo "ALL OVERLAY LIFECYCLE CHECKS PASSED"

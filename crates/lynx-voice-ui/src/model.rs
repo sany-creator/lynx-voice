@@ -638,13 +638,14 @@ impl AppState {
                 self.levels = [0; WAVE_BAR_COUNT];
                 PillAction::HideAfter(ERROR_AUTO_HIDE_MS)
             }
-            DaemonEvent::Status { state, engine } => {
+            DaemonEvent::Status { state, engine, session_id } => {
                 if let Some(raw_eng) = engine {
                     let (eng, tag) = map_engine_tag(&raw_eng);
                     self.engine = eng;
                     self.engine_tag_override = Some(tag.to_owned());
                 }
                 if self.voice_state == VoiceState::Idle && state != VoiceState::Idle {
+                    self.active_session_id = session_id;
                     self.voice_state = state;
                     PillAction::Show
                 } else {
