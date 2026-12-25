@@ -113,7 +113,7 @@ lynx-voice stop
 
 - **LynxEngine**：运行时基于 crates.io 发布的 `lynx-dioxus` / `lynx-host` 0.3.0。构建时由 `lynx-host` 自动下载对应平台的预编译 SDK 资源；可通过 `LYNX_DYLIB_PATH` / `LYNX_ICU_DATA_PATH` 显式覆盖，打包 macOS 应用时脚本会把资源放进 app bundle。
 - **音频编码库**：内置豆包流式引擎运行时动态加载系统 `libopus`（macOS 可用 `brew install opus`，也可通过 `LYNX_VOICE_LIBOPUS_PATH` 或 `--libopus` 覆盖），无需 Python 或外部 `vinput` 脚本。
-- **性能与设计文档**：见 [docs/e2e-results.md](docs/e2e-results.md)、[docs/design.md](docs/design.md) 与 [docs/design-system-v2.md](docs/design-system-v2.md)。
+- **性能与设计文档**：见 [docs/e2e-results.md](docs/e2e-results.md)、[docs/specs/0002-ui-ux-design.md](docs/specs/0002-ui-ux-design.md) 与 [docs/design-system-v2.md](docs/design-system-v2.md)。
 
 ## License
 

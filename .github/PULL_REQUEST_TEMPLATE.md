@@ -4,8 +4,20 @@
 
 Closes #
 
+## Spec
+
+<!-- Link the numbered Spec (e.g. Spec 0001), or explain why no Spec is needed. -->
+
 ## Changes
 
 ## Validation
 
-## Platform notes
+| Platform | Command / scenario | Result |
+| --- | --- | --- |
+| Linux | | |
+| macOS | | |
+| Windows | | |
+
+## Unverified platforms / risks
+
+## Follow-ups

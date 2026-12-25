@@ -1,4 +1,8 @@
-# LynxVoice UI/UX Design Spec
+# Spec 0002: LynxVoice UI/UX 设计
+
+- Issue: —（历史设计文档，迁移自 `docs/design.md`）
+- Status: Reference
+- Platforms: Linux（历史设计记录，部分内容已被当前 UI 实现替代）
 
 > 低延迟 Linux 语音输入工具界面规范（Wayland + niri，基于 `lynx-dioxus` + LynxEngine 渲染）。
 

@@ -6,6 +6,10 @@ labels: bug
 
 ## Summary
 
+## Impact
+
+<!-- Who or what is affected? Is this a regression? -->
+
 ## Steps to reproduce
 
 1.
@@ -16,8 +20,8 @@ labels: bug
 
 ## Environment
 
-- OS / desktop environment:
+- Platform / OS / desktop environment:
 - Version or commit:
-- Relevant config / logs (redact secrets):
+- Relevant config or logs (redact secrets):
 
-## Additional context
+## Workaround / additional context

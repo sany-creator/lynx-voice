@@ -21,12 +21,15 @@
 3. **平台接入层（尽量薄）**：
    - 只负责平台专属的音频采集、全局触发键与光标处上屏提交（Linux 侧为 PipeWire + `fcitx5-lynxvoice`）。
 
-## GitHub 流程与 Spec 编号
+## 协作流程（Issue → Spec → PR）
 
-- **Issue 先行**：开始新需求、bug fix 或架构调整前，先在 GitHub 仓库创建 Issue，写清背景、目标、范围与验收条件（bug 需包含复现步骤、期望/实际结果和环境）。
-- **分支与 PR**：从 `main` 创建独立分支实现，通过 PR 合并；PR 正文用 `Closes #N` 或 `Fixes #N` 关联对应 Issue。除用户明确要求外，不直接向 `main` 提交或推送。
-- **Spec 编号**：设计或架构说明统一放在 `docs/specs/NNNN-kebab-case.md`，编号从 `0001` 开始递增且不复用；开头注明关联 Issue，新增或修改后同步更新 `docs/specs/README.md` 索引。
-- **模板**：Issue 与 PR 描述使用 `.github/` 下对应模板；跨平台改动需在 PR 中列出各平台的验证范围与未验证项。
+完整流程见 [docs/workflow.md](docs/workflow.md)，所有改动遵循以下约定：
+
+- 新需求、bug fix 或架构调整先在 GitHub 创建 Issue；bug 写复现、期望/实际和环境，需求写目标、范围和验收。
+- Issue 记录“为什么、讨论与决定”；Spec 记录当前有效架构/契约/约束/验证矩阵；PR 记录实现与验证证据。三者不重复正文。
+- 架构、跨模块/跨平台、协议或行为契约变更必须使用编号 Spec：`docs/specs/NNNN-kebab-case.md`（从 `0001` 递增，不复用），开头关联 Issue，并同步更新 `docs/specs/README.md`。普通 bug fix 无需 Spec。
+- 从最新 `main` 创建分支实现，通过 PR 合并；PR 使用 `Closes #N` / `Fixes #N` 关联 Issue、注明关联 Spec，并列出已验证与未验证平台。不要直接推送 `main`，不要直接修改远端保护。
+- 讨论和决策历史保留在 Issue/PR；Spec 只描述最终有效的当前系统，随代码同 PR 更新。
 
 ## 开发、测试与验证规范
 

@@ -1,7 +1,8 @@
 # Spec 0001: 统一进程架构（CLI + 常驻服务 + UI）
 
 - Issue: [#1](https://github.com/sany-creator/lynx-voice/issues/1)
-- Status: Draft / implementing
+- PR: [#2](https://github.com/sany-creator/lynx-voice/pull/2)
+- Status: In review
 - Platforms: Linux, macOS（Windows legacy 不在本次范围）
 
 ## 1. 背景

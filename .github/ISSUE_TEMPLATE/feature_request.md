@@ -1,12 +1,12 @@
 ---
 name: Feature or design request
-about: Propose a new requirement or architecture/design change
+about: Propose a new requirement, design change, or architecture change
 labels: enhancement
 ---
 
-## Summary
+## Problem and motivation
 
-## Motivation
+## Proposed outcome
 
 ## Scope and non-goals
 
@@ -14,6 +14,9 @@ labels: enhancement
 
 - [ ]
 
-## Spec / related documents
+## Platforms and compatibility
 
-- Linked Spec number (if any):
+## Spec
+
+- [ ] Required — Spec number: `NNNN`
+- [ ] Not required — reason:
