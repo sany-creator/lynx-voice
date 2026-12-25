@@ -43,6 +43,12 @@ fn configure_macos_activation_policy(mode: ViewMode) {
         ViewMode::Dashboard => NSApplicationActivationPolicy::Regular,
     };
     app.setActivationPolicy(policy);
+    if let Some(screen) = objc2_app_kit::NSScreen::mainScreen(mtm) {
+        let fps = screen.maximumFramesPerSecond();
+        if fps > 0 {
+            crate::state::set_display_refresh_rate(fps as u32);
+        }
+    }
     if mode == ViewMode::Pill {
         // Hiding the only window makes AppKit invoke
         // applicationShouldTerminateAfterLastWindowClosed, which lynx-host answers

@@ -11,7 +11,8 @@ use lynx_dioxus::prelude::*;
 
 use crate::model::{AppState, VoiceState, bar_height_px_f32, dot_opacity, format_elapsed};
 use crate::state::{
-    APP_STATE, LIVE_CAPTION_MOTION, PILL_MOTION, animate_live_caption, dismiss_pill_error,
+    APP_STATE, FramePacer, LIVE_CAPTION_MOTION, PILL_MOTION, animate_live_caption,
+    dismiss_pill_error,
 };
 use crate::theme::{
     CANVAS_BG, FONT_FAMILY, PILL_BORDER_NEUTRAL, PILL_SHADOW, PILL_SURFACE_BOT, PILL_SURFACE_TOP,
@@ -335,18 +336,21 @@ fn hover(mut hover: Signal<Hover, SyncStorage>, inside: bool, bridge: LynxBridge
         return;
     }
     std::thread::spawn(move || {
-        use std::time::Duration;
+        use std::time::{Duration, Instant};
         if from.progress == 0.0 || !inside {
             std::thread::sleep(Duration::from_millis(if inside { 1000 } else { 300 }));
         }
-        for step in 1..=9 {
+        let start = Instant::now();
+        let duration = 0.15f32;
+        let mut pacer = FramePacer::new();
+        loop {
+            let t = (start.elapsed().as_secs_f32() / duration).min(1.0);
             let (tx, rx) = std::sync::mpsc::channel();
             let _ = bridge.post_with_context(move |_ctx, handler| {
                 handler.in_root_scope(move || {
                     if let Ok(mut h) = hover.try_write()
                         && h.generation == generation
                     {
-                        let t = step as f32 / 9.0;
                         h.progress = target + (from.progress - target) * (1.0 - t).powi(2);
                         let _ = tx.send(());
                     }
@@ -356,7 +360,10 @@ fn hover(mut hover: Signal<Hover, SyncStorage>, inside: bool, bridge: LynxBridge
             if rx.recv_timeout(Duration::from_secs(1)).is_err() {
                 break;
             }
-            std::thread::sleep(Duration::from_millis(16));
+            if t >= 1.0 {
+                break;
+            }
+            pacer.wait();
         }
     });
 }
@@ -609,12 +616,6 @@ pub fn OverlayPillCard(state: AppState, embedded: bool) -> Element {
 
 #[component]
 fn RecDotHalo(vad: bool, bright: bool) -> Element {
-    let halo_class = match (vad, bright) {
-        (true, true) => "rec-halo-vad-hi",
-        (true, false) => "rec-halo-vad",
-        (false, true) => "rec-halo-hi",
-        (false, false) => "rec-halo",
-    };
     let dot_class = match (vad, bright) {
         (true, true) => "rec-dot-vad-hi",
         (true, false) => "rec-dot-vad",
@@ -626,22 +627,13 @@ fn RecDotHalo(vad: bool, bright: bool) -> Element {
         div {
             width: "16px",
             height: "16px",
-            position: "relative",
             display: "flex",
             align_items: "center",
             justify_content: "center",
             flex_shrink: "0",
 
-            // Keep halo and dot as siblings so halo opacity never multiplies the dot!
-            div {
-                class: "{halo_class}",
-                position: "absolute",
-                left: "0px",
-                top: "0px",
-                width: "16px",
-                height: "16px",
-                border_radius: "8px",
-            }
+            // Halo is drawn as the same element's box-shadow so both circles
+            // share one center regardless of platform layout rounding.
             div {
                 class: "{dot_class}",
                 width: "7px",
@@ -666,7 +658,8 @@ fn Waveform7(levels: [u8; 7], vad: bool) -> Element {
 
             for (idx, level) in levels.iter().enumerate() {
                 {
-                    let px = bar_height_px_f32(*level as f32).min(18.0);
+                    let px = bar_height_px_f32(f32::from(*level)).min(18.0);
+                    let scale = px / 18.0;
                     let mr = if idx < 6 { "4px" } else { "0px" };
                     let color = if !vad {
                         PILL_WAVE_QUIET
@@ -680,9 +673,10 @@ fn Waveform7(levels: [u8; 7], vad: bool) -> Element {
                             key: "wbar-{idx}",
                             class: "wave-bar",
                             width: "2px",
-                            height: "{px:.2}px",
+                            height: "18px",
                             border_radius: "1px",
                             background_color: "{color}",
+                            transform: "scaleY({scale:.4})",
                             margin_right: "{mr}",
                         }
                     }

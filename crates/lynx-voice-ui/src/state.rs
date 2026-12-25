@@ -2,7 +2,8 @@
 
 use std::path::PathBuf;
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
 use lynx_dioxus::prelude::*;
 use lynx_host::WindowHandle;
@@ -16,6 +17,43 @@ static INITIAL_STATE: OnceLock<AppState> = OnceLock::new();
 static AUTO_REPLAY: OnceLock<bool> = OnceLock::new();
 static IPC_SOCKET: OnceLock<Option<PathBuf>> = OnceLock::new();
 static WINDOW_HANDLE: OnceLock<WindowHandle> = OnceLock::new();
+static DISPLAY_FPS: AtomicU32 = AtomicU32::new(60);
+
+/// Stores the active display's maximum refresh rate (ProMotion reports 120Hz).
+pub fn set_display_refresh_rate(fps: u32) {
+    DISPLAY_FPS.store(fps.clamp(30, 240), Ordering::Relaxed);
+}
+
+/// Frame interval for pill animations, matching the display's native cadence.
+pub fn frame_interval() -> Duration {
+    Duration::from_secs_f64(1.0 / f64::from(DISPLAY_FPS.load(Ordering::Relaxed)))
+}
+
+/// Deadline-based frame pacer so rendering work does not stretch the frame
+/// period beyond the display's refresh interval.
+pub struct FramePacer {
+    interval: Duration,
+    next: Instant,
+}
+
+impl FramePacer {
+    pub fn new() -> Self {
+        Self {
+            interval: frame_interval(),
+            next: Instant::now(),
+        }
+    }
+
+    pub fn wait(&mut self) {
+        self.next += self.interval;
+        let now = Instant::now();
+        if self.next > now {
+            std::thread::sleep(self.next - now);
+        } else {
+            self.next = now;
+        }
+    }
+}
 
 pub static APP_STATE: GlobalSignal<AppState> =
     GlobalSignal::new(|| INITIAL_STATE.get().cloned().unwrap_or_default());
@@ -168,8 +206,9 @@ pub fn animate_live_caption(target_height: f32, bridge: LynxBridge) {
     let opacity_duration = if collapsing { 0.12 } else { 0.14 };
     std::thread::spawn(move || {
         let start = std::time::Instant::now();
+        let mut pacer = FramePacer::new();
         loop {
-            std::thread::sleep(Duration::from_millis(16));
+            pacer.wait();
             let elapsed = start.elapsed().as_secs_f32();
             let height_t = (elapsed / height_duration).min(1.0);
             let opacity_t = (elapsed / opacity_duration).min(1.0);
@@ -226,9 +265,10 @@ fn animate_pill(show: bool, bridge: LynxBridge) {
     }
     std::thread::spawn(move || {
         let start = std::time::Instant::now();
+        let mut pacer = FramePacer::new();
         let duration = if show { 0.2 } else { 0.15 };
         loop {
-            std::thread::sleep(Duration::from_millis(16));
+            pacer.wait();
             let t = (start.elapsed().as_secs_f32() / duration).min(1.0);
             let result = bridge.post_with_context(move |_ctx, handler| {
                 handler.in_root_scope(move || {
@@ -258,9 +298,9 @@ fn animate_pill(show: bool, bridge: LynxBridge) {
     });
 }
 
-/// Flips the recording indicator dot's target state every `800ms` so CSS
-/// `transition` interpolates the breathing pulse at the monitor's native refresh rate.
-/// Stops automatically (0% CPU) once the pill hides or leaves Listening/Streaming.
+/// Flips the recording indicator dot's target state every `1200ms` so the CSS
+/// `transition` animation runs on Lynx's display VSync. Stops automatically
+/// once the pill hides or leaves Listening/Streaming.
 pub fn ensure_dot_pulse_ticker(bridge: LynxBridge) {
     {
         let mut s = APP_STATE.write();
@@ -345,6 +385,7 @@ pub fn start_replay(bridge: LynxBridge) {
         s.replay_active = true;
         s.replay_gen
     };
+    ensure_dot_pulse_ticker(bridge.clone());
 
     let _ = std::thread::Builder::new()
         .name("lynx-voice-replay".to_owned())

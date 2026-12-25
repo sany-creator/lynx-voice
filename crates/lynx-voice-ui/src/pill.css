@@ -1,61 +1,49 @@
-/* Smooth CSS transitions for the floating voice pill (compiled via lynx-cssc). */
+/* Lynx-rendered transform/opacity transitions for the live capsule. */
 
-.rec-halo {
-  background-color: rgba(255, 69, 58, 0.14);
-  opacity: 0.55;
-  transform: scale(0.88);
-  transition: opacity 1.2s ease-in-out, transform 1.2s ease-in-out, background-color 260ms ease-out;
+.lynx-pill {
+  transition: none;
 }
 
-.rec-halo-hi {
-  background-color: rgba(255, 69, 58, 0.14);
-  opacity: 1;
-  transform: scale(1.06);
-  transition: opacity 1.2s ease-in-out, transform 1.2s ease-in-out, background-color 260ms ease-out;
-}
-
-.rec-halo-vad {
-  background-color: rgba(255, 69, 58, 0.28);
-  opacity: 0.65;
-  transform: scale(0.92);
-  transition: opacity 1.2s ease-in-out, transform 1.2s ease-in-out, background-color 260ms ease-out;
-}
-
-.rec-halo-vad-hi {
-  background-color: rgba(255, 69, 58, 0.28);
-  opacity: 1;
-  transform: scale(1.1);
-  transition: opacity 1.2s ease-in-out, transform 1.2s ease-in-out, background-color 260ms ease-out;
+.rec-dot,
+.rec-dot-hi,
+.rec-dot-vad,
+.rec-dot-vad-hi {
+  transition:
+    opacity 1.2s ease-in-out,
+    transform 1.2s ease-in-out,
+    background-color 260ms ease-out,
+    box-shadow 260ms ease-out;
 }
 
 .rec-dot {
   background-color: rgba(255, 69, 58, 0.88);
+  box-shadow: 0 0 0 4.5px rgba(255, 69, 58, 0.14);
   opacity: 0.78;
   transform: scale(0.94);
-  transition: opacity 1.2s ease-in-out, transform 1.2s ease-in-out, background-color 260ms ease-out;
 }
 
 .rec-dot-hi {
   background-color: rgba(255, 69, 58, 0.88);
+  box-shadow: 0 0 0 4.5px rgba(255, 69, 58, 0.14);
   opacity: 1;
   transform: scale(1);
-  transition: opacity 1.2s ease-in-out, transform 1.2s ease-in-out, background-color 260ms ease-out;
 }
 
 .rec-dot-vad {
   background-color: rgba(255, 69, 58, 1);
+  box-shadow: 0 0 0 4.5px rgba(255, 69, 58, 0.28);
   opacity: 0.84;
   transform: scale(0.96);
-  transition: opacity 1.2s ease-in-out, transform 1.2s ease-in-out, background-color 260ms ease-out;
 }
 
 .rec-dot-vad-hi {
   background-color: rgba(255, 69, 58, 1);
+  box-shadow: 0 0 0 4.5px rgba(255, 69, 58, 0.28);
   opacity: 1;
   transform: scale(1.03);
-  transition: opacity 1.2s ease-in-out, transform 1.2s ease-in-out, background-color 260ms ease-out;
 }
 
 .wave-bar {
-  transition: height 140ms ease-out, background-color 180ms ease-out;
+  transform-origin: center;
+  transition: transform 140ms ease-out, background-color 180ms ease-out;
 }
