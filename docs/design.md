@@ -86,7 +86,7 @@
 ```text
 lynx-voice-ui [--mode pill|dashboard] [--state idle|listening|streaming|correcting|done|error] [--simulate-replay]
 ```
-- `--mode`: 默认 `dashboard`；`pill` 打开 `340×104` 胶囊视图。
+- `--mode`: 默认 `dashboard`；`pill` 打开 `340×176` 胶囊视图。
 - `--state`: 立即以确定性静态状态渲染（不启动后台定时线程），便于无头 Wayland 截图回归。
 - `--simulate-replay`: 启动时自动触发 `2.wav` 全链路时序回放。
 

@@ -52,6 +52,8 @@ pub struct UserSettings {
     pub trigger_mode: TriggerMode,
     pub recognition_mode: RecognitionMode,
     pub show_live_text: bool,
+    /// Show live recognition text in the floating pill caption.
+    pub show_pill_text: bool,
     /// Preserved verbatim so developer overrides aren't clobbered by saving.
     pub socket_path: String,
 }
@@ -63,6 +65,7 @@ impl Default for UserSettings {
             trigger_mode: TriggerMode::Hold,
             recognition_mode: RecognitionMode::Doubao,
             show_live_text: true,
+            show_pill_text: cfg!(target_os = "macos"),
             socket_path: String::new(),
         }
     }
@@ -97,6 +100,12 @@ impl UserSettings {
                             "true" | "1" | "yes" | "on"
                         );
                     }
+                    "ShowPillText" => {
+                        s.show_pill_text = matches!(
+                            val.to_ascii_lowercase().as_str(),
+                            "true" | "1" | "yes" | "on"
+                        );
+                    }
                     "SocketPath" => s.socket_path = val.to_owned(),
                     _ => {}
                 }
@@ -115,12 +124,14 @@ impl UserSettings {
             self.trigger_key.trim()
         };
         let preedit = if self.show_live_text { "True" } else { "False" };
+        let pill_text = if self.show_pill_text { "True" } else { "False" };
         format!(
-            "TriggerMode={}\nSocketPath={}\nEngine={}\nShowPreedit={}\n\n[TriggerKey]\n0={}\n",
+            "TriggerMode={}\nSocketPath={}\nEngine={}\nShowPreedit={}\nShowPillText={}\n\n[TriggerKey]\n0={}\n",
             self.trigger_mode.as_ini(),
             self.socket_path.trim(),
             self.recognition_mode.as_ini(),
             preedit,
+            pill_text,
             key
         )
     }
@@ -185,6 +196,7 @@ mod tests {
             trigger_mode: TriggerMode::Toggle,
             recognition_mode: RecognitionMode::Doubao,
             show_live_text: false,
+            show_pill_text: true,
             socket_path: "/run/user/1000/custom.sock".to_owned(),
         };
         let ini = orig.to_ini();
@@ -200,6 +212,11 @@ mod tests {
         assert_eq!(parsed.trigger_mode, TriggerMode::Hold);
         assert_eq!(parsed.recognition_mode, RecognitionMode::Doubao);
         assert!(parsed.show_live_text);
+        assert_eq!(parsed.show_pill_text, cfg!(target_os = "macos"));
+        assert_eq!(
+            parsed.show_pill_text,
+            UserSettings::default().show_pill_text
+        );
 
         // Legacy `Engine=auto` / `Engine=xasr` gracefully map to `Doubao`.
         for raw in ["Engine=auto\n", "Engine=xasr\n"] {
@@ -218,6 +235,7 @@ mod tests {
             trigger_mode: TriggerMode::Hold,
             recognition_mode: RecognitionMode::Doubao,
             show_live_text: true,
+            show_pill_text: false,
             socket_path: String::new(),
         };
         save_settings_to(&path, &s).unwrap();

@@ -124,6 +124,87 @@ pub static PILL_MOTION: GlobalSignal<PillMotion> = GlobalSignal::new(|| {
     }
 });
 
+#[derive(Clone, Copy)]
+pub struct CaptionMotion {
+    pub height: f32,
+    pub opacity: f32,
+    target_height: f32,
+    generation: u64,
+}
+
+pub static LIVE_CAPTION_MOTION: GlobalSignal<CaptionMotion> = GlobalSignal::new(|| CaptionMotion {
+    height: 0.0,
+    opacity: 0.0,
+    target_height: 0.0,
+    generation: 0,
+});
+
+/// Animates the floating live-caption slot. Height drives the capsule's
+/// bottom-anchored upward shift; opacity fades the bubble in and out.
+pub fn animate_live_caption(target_height: f32, bridge: LynxBridge) {
+    let from = *LIVE_CAPTION_MOTION.peek();
+    if (from.target_height - target_height).abs() < 0.01 {
+        return;
+    }
+    let generation = from.generation.wrapping_add(1);
+    *LIVE_CAPTION_MOTION.write() = CaptionMotion {
+        target_height,
+        generation,
+        ..from
+    };
+    let from_height = from.height;
+    let from_opacity = from.opacity;
+    let target_opacity = if target_height > 0.0 { 1.0 } else { 0.0 };
+    let collapsing = target_height <= 0.0;
+    let height_duration = if collapsing {
+        0.12
+    } else if from_height <= 0.01 {
+        0.19
+    } else if (target_height - from_height).abs() > 0.01 {
+        0.17
+    } else {
+        0.14
+    };
+    let opacity_duration = if collapsing { 0.12 } else { 0.14 };
+    std::thread::spawn(move || {
+        let start = std::time::Instant::now();
+        loop {
+            std::thread::sleep(Duration::from_millis(16));
+            let elapsed = start.elapsed().as_secs_f32();
+            let height_t = (elapsed / height_duration).min(1.0);
+            let opacity_t = (elapsed / opacity_duration).min(1.0);
+            let result = bridge.post_with_context(move |_ctx, handler| {
+                handler.in_root_scope(move || {
+                    if LIVE_CAPTION_MOTION.peek().generation != generation {
+                        return;
+                    }
+                    let height_ease = if collapsing {
+                        height_t * height_t
+                    } else {
+                        1.0 - (1.0 - height_t).powi(3)
+                    };
+                    let opacity_ease = if collapsing {
+                        opacity_t * opacity_t
+                    } else {
+                        1.0 - (1.0 - opacity_t).powi(3)
+                    };
+                    let mut frame = LIVE_CAPTION_MOTION.write();
+                    frame.height = from_height + (target_height - from_height) * height_ease;
+                    frame.opacity = from_opacity + (target_opacity - from_opacity) * opacity_ease;
+                    if height_t >= 1.0 && opacity_t >= 1.0 {
+                        frame.height = target_height;
+                        frame.opacity = target_opacity;
+                    }
+                });
+                Ok(())
+            });
+            if result.is_err() || (height_t >= 1.0 && opacity_t >= 1.0) {
+                break;
+            }
+        }
+    });
+}
+
 fn animate_pill(show: bool, bridge: LynxBridge) {
     if !show {
         let mut s = APP_STATE.write();

@@ -1,4 +1,4 @@
-//! Quiet, graphite floating stadium voice pill (`340×104` transparent canvas).
+//! Quiet, graphite floating stadium voice pill (`340×176` transparent canvas).
 //!
 //! Design system v2: pure neutral graphite surface (`#222225 → #161619`),
 //! subtle `1px rgba(255,255,255,0.12)` glass edge, soft breathing system-red
@@ -10,16 +10,136 @@
 use lynx_dioxus::prelude::*;
 
 use crate::model::{AppState, VoiceState, bar_height_px_f32, dot_opacity, format_elapsed};
-use crate::state::{APP_STATE, PILL_MOTION, dismiss_pill_error};
+use crate::state::{
+    APP_STATE, LIVE_CAPTION_MOTION, PILL_MOTION, animate_live_caption, dismiss_pill_error,
+};
 use crate::theme::{
     CANVAS_BG, FONT_FAMILY, PILL_BORDER_NEUTRAL, PILL_SHADOW, PILL_SURFACE_BOT, PILL_SURFACE_TOP,
     PILL_TIMER_FG, PILL_WAVE_PEAK, PILL_WAVE_QUIET, PILL_WAVE_SIDE, SEMANTIC_ERROR,
     SEMANTIC_ERROR_BG, SEMANTIC_ERROR_BORDER, TEXT_PRIMARY, TEXT_SECONDARY, TEXT_TERTIARY,
 };
 
+const CAPTION_WIDTH: f32 = 300.0;
+const CAPTION_MAX_LINE_WIDTH: f32 = 258.0;
+const CAPTION_LINE_HEIGHT: f32 = 18.0;
+const CAPTION_VERTICAL_CHROME: f32 = 16.0; // 1px border + 6px top + 8px bottom
+const CAPTION_MAX_LINES: usize = 3;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct CaptionLayout {
+    lines: Vec<String>,
+    truncated: bool,
+}
+
+fn caption_char_width(ch: char) -> f32 {
+    if ch.is_ascii() {
+        if ch.is_whitespace() { 3.4 } else { 6.8 }
+    } else {
+        12.0
+    }
+}
+
+fn caption_layout(raw: &str) -> CaptionLayout {
+    let mut lines: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut width = 0.0f32;
+    let chars: Vec<char> = raw.chars().collect();
+    let mut idx = 0usize;
+    let mut pending_space = false;
+    let space_width = caption_char_width(' ');
+
+    let flush = |lines: &mut Vec<String>, current: &mut String, width: &mut f32| {
+        let line = current.trim_end().to_owned();
+        if !line.is_empty() {
+            lines.push(line);
+        }
+        current.clear();
+        *width = 0.0;
+    };
+
+    while idx < chars.len() {
+        let ch = chars[idx];
+        if ch.is_whitespace() {
+            pending_space = true;
+            idx += 1;
+            continue;
+        }
+        if ch.is_ascii() {
+            let start = idx;
+            while idx < chars.len() && chars[idx].is_ascii() && !chars[idx].is_whitespace() {
+                idx += 1;
+            }
+            let word: String = chars[start..idx].iter().collect();
+            let word_width: f32 = word.chars().map(caption_char_width).sum();
+            let separator = if pending_space && !current.is_empty() {
+                space_width
+            } else {
+                0.0
+            };
+            if !current.is_empty() && width + separator + word_width > CAPTION_MAX_LINE_WIDTH {
+                flush(&mut lines, &mut current, &mut width);
+                pending_space = false;
+            }
+            if pending_space && !current.is_empty() {
+                current.push(' ');
+                width += space_width;
+            }
+            if word_width > CAPTION_MAX_LINE_WIDTH {
+                for c in word.chars() {
+                    let cw = caption_char_width(c);
+                    if !current.is_empty() && width + cw > CAPTION_MAX_LINE_WIDTH {
+                        flush(&mut lines, &mut current, &mut width);
+                    }
+                    current.push(c);
+                    width += cw;
+                }
+            } else {
+                current.push_str(&word);
+                width += word_width;
+            }
+            pending_space = false;
+        } else {
+            let cw = caption_char_width(ch);
+            if pending_space && !current.is_empty() {
+                if width + space_width + cw > CAPTION_MAX_LINE_WIDTH {
+                    flush(&mut lines, &mut current, &mut width);
+                } else {
+                    current.push(' ');
+                    width += space_width;
+                }
+            }
+            pending_space = false;
+            if !current.is_empty() && width + cw > CAPTION_MAX_LINE_WIDTH {
+                flush(&mut lines, &mut current, &mut width);
+            }
+            current.push(ch);
+            width += cw;
+            idx += 1;
+        }
+    }
+    if !current.trim().is_empty() {
+        lines.push(current.trim_end().to_owned());
+    }
+    let truncated = lines.len() > CAPTION_MAX_LINES;
+    if truncated {
+        let start = lines.len() - CAPTION_MAX_LINES;
+        lines.drain(..start);
+    }
+    CaptionLayout { lines, truncated }
+}
+
+fn caption_height(lines: usize) -> f32 {
+    if lines == 0 {
+        0.0
+    } else {
+        lines.min(CAPTION_MAX_LINES) as f32 * CAPTION_LINE_HEIGHT + CAPTION_VERTICAL_CHROME
+    }
+}
+
 /// Standalone Overlay Pill root page for `--mode pill`.
 #[component]
 pub fn PillWindow() -> Element {
+    let bridge = use_lynx_bridge();
     let state = APP_STATE.read().clone();
     let root_bg = if state.transparent {
         "transparent"
@@ -29,6 +149,8 @@ pub fn PillWindow() -> Element {
 
     // Keep the transition target mounted and retain the last rendered card during exit.
     let last_card = use_hook(|| std::rc::Rc::new(std::cell::RefCell::new(None)));
+    let last_caption =
+        use_hook(|| std::rc::Rc::new(std::cell::RefCell::new(None::<CaptionLayout>)));
     let motion = *PILL_MOTION.read();
     let opacity = motion.opacity;
     let y = motion.y;
@@ -38,6 +160,56 @@ pub fn PillWindow() -> Element {
         _ => None,
     };
     let exiting = state.voice_state == VoiceState::Idle && opacity > 0.0;
+    let mut pill_text_enabled = use_signal_sync(|| crate::config::load_settings().show_pill_text);
+    use_effect(use_reactive((&session,), move |_| {
+        let enabled = crate::config::load_settings().show_pill_text;
+        if *pill_text_enabled.peek() != enabled {
+            pill_text_enabled.set(enabled);
+        }
+    }));
+    let live_caption = if *pill_text_enabled.read() && state.voice_state != VoiceState::Idle {
+        let layout = caption_layout(&state.partial_text);
+        if layout.lines.is_empty() {
+            None
+        } else {
+            *last_caption.borrow_mut() = Some(layout.clone());
+            Some(layout)
+        }
+    } else {
+        None
+    };
+    let caption_lines = match &live_caption {
+        Some(layout) => layout.lines.clone(),
+        None if exiting => last_caption
+            .borrow()
+            .as_ref()
+            .map(|layout| layout.lines.clone())
+            .unwrap_or_default(),
+        None => Vec::new(),
+    };
+    let caption_truncated = match &live_caption {
+        Some(layout) => layout.truncated,
+        None if exiting => last_caption
+            .borrow()
+            .as_ref()
+            .is_some_and(|layout| layout.truncated),
+        None => false,
+    };
+    let caption_height_px = if live_caption.is_some() {
+        caption_height(caption_lines.len())
+    } else {
+        0.0
+    };
+    use_effect(use_reactive((&caption_height_px,), move |(target,)| {
+        animate_live_caption(target, bridge.clone());
+    }));
+    let caption_motion = *LIVE_CAPTION_MOTION.read();
+    let box_shadow = if state.transparent && !state.soft_shadow {
+        "none"
+    } else {
+        PILL_SHADOW
+    };
+    let surface_bg = format!("linear-gradient(180deg, {PILL_SURFACE_TOP}, {PILL_SURFACE_BOT})");
     let card = if state.voice_state != VoiceState::Idle {
         let card = rsx! { OverlayPillCard { state, embedded: false } };
         *last_card.borrow_mut() = Some(card.clone());
@@ -56,19 +228,84 @@ pub fn PillWindow() -> Element {
             background_color: "{root_bg}",
             font_family: "{FONT_FAMILY}",
             display: "flex",
+            flex_direction: "column",
             align_items: "center",
-            justify_content: "center",
-            padding_top: "24px",
-            padding_bottom: "40px",
-            padding_left: "36px",
-            padding_right: "36px",
+            justify_content: "flex-end",
+            padding_top: "16px",
+            padding_bottom: "33px",
+            padding_left: "20px",
+            padding_right: "20px",
 
             div {
                 opacity: "{opacity:.3}",
                 transform: "translateY({y:.2}px) scale({scale:.4})",
-                {card}
-                if cfg!(unix) && crate::state::ipc_socket_path().is_some() {
-                    SettingsShortcut { session, exiting }
+                display: "flex",
+                flex_direction: "column",
+                align_items: "center",
+
+                div {
+                    position: "relative",
+                    {card}
+                    if cfg!(unix) && crate::state::ipc_socket_path().is_some() {
+                        SettingsShortcut { session, exiting }
+                    }
+                }
+
+                div {
+                    width: "{CAPTION_WIDTH}px",
+                    margin_top: "8px",
+                    overflow: "hidden",
+                    flex_shrink: "0",
+                    border_radius: "16px",
+                    box_shadow: "{box_shadow}",
+                    height: "{caption_motion.height:.2}px",
+                    opacity: "{caption_motion.opacity:.3}",
+
+                    if !caption_lines.is_empty() {
+                        div {
+                            width: "100%",
+                            height: "100%",
+                            position: "relative",
+                            overflow: "hidden",
+                            border_radius: "16px",
+                            background_image: "{surface_bg}",
+                            border_width: "1px",
+                            border_style: "solid",
+                            border_color: "{PILL_BORDER_NEUTRAL}",
+                            display: "flex",
+                            flex_direction: "column",
+                            padding_top: "6px",
+                            padding_bottom: "8px",
+                            padding_left: "14px",
+                            padding_right: "14px",
+
+                            for (idx, line) in caption_lines.iter().enumerate() {
+                                div {
+                                    key: "caption-line-{idx}",
+                                    width: "100%",
+                                    height: "{CAPTION_LINE_HEIGHT}px",
+                                    line_height: "{CAPTION_LINE_HEIGHT}px",
+                                    font_size: "12px",
+                                    color: "{TEXT_PRIMARY}",
+                                    white_space: "nowrap",
+                                    overflow: "hidden",
+                                    flex_shrink: "0",
+                                    "{line}"
+                                }
+                            }
+
+                            if caption_truncated {
+                                div {
+                                    position: "absolute",
+                                    left: "0px",
+                                    top: "0px",
+                                    width: "298px",
+                                    height: "14px",
+                                    background_image: "linear-gradient(180deg, #222225 0%, rgba(34,34,37,0.78) 55%, rgba(34,34,37,0) 100%)",
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -543,5 +780,42 @@ fn ErrorBadge() -> Element {
                 background_color: "{SEMANTIC_ERROR}",
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn caption_layout_handles_empty_and_short_text() {
+        let empty = caption_layout("");
+        assert!(empty.lines.is_empty() && !empty.truncated);
+        assert_eq!(caption_height(0), 0.0);
+
+        let short = caption_layout("你好世界");
+        assert_eq!(short.lines, ["你好世界"]);
+        assert!(!short.truncated);
+        assert_eq!(caption_height(short.lines.len()), 34.0);
+    }
+
+    #[test]
+    fn caption_layout_wraps_and_keeps_latest_three_lines() {
+        let raw = "一二三四五六七八九十".repeat(10);
+        let layout = caption_layout(&raw);
+        assert_eq!(layout.lines.len(), 3);
+        assert!(layout.truncated);
+        assert!(layout.lines[2].ends_with("九十"));
+        assert_eq!(caption_height(layout.lines.len()), 70.0);
+        assert_eq!(caption_height(2), 52.0);
+    }
+
+    #[test]
+    fn caption_layout_preserves_word_boundaries_without_phantom_spaces() {
+        let joined = caption_layout("中文abc");
+        assert_eq!(joined.lines, ["中文abc"]);
+
+        let spaced = caption_layout("frequently 频繁的");
+        assert_eq!(spaced.lines, ["frequently 频繁的"]);
     }
 }

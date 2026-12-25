@@ -16,7 +16,7 @@ cargo build --release --workspace
 ./scripts/lynx-voice
 ```
 
-首次启动时系统会请求**麦克风**和**系统与 App 保护覆盖**（旧版 macOS 为“辅助功能”）权限。请到“系统设置 → 隐私与安全性 → 麦克风 / 系统与 App 保护覆盖”中，添加并勾选 `build/LynxVoice.app`（服务从应用包内运行）。之后在任意输入框按住快捷键说话，松开直接上屏（`Esc` 取消）；不在输入框内时按快捷键不会触发。默认快捷键是 `F8`；Mac 笔记本可能需要配合 `Fn`，也可以在 `./scripts/lynx-voice settings` 里改成右 Control 或右 Option。
+首次启动时系统会请求**麦克风**和**系统与 App 保护覆盖**（旧版 macOS 为“辅助功能”）权限。请到“系统设置 → 隐私与安全性 → 麦克风 / 系统与 App 保护覆盖”中，添加并勾选 `build/LynxVoice.app`（服务从应用包内运行）。之后在任意输入框按住快捷键说话，松开直接上屏（`Esc` 取消）；不在输入框内时按快捷键不会触发。识别过程中会在胶囊下方显示最多三行实时文字，可在设置中关闭“悬浮窗显示实时文字”。默认快捷键是 `F8`；Mac 笔记本可能需要配合 `Fn`，也可以在 `./scripts/lynx-voice settings` 里改成右 Control 或右 Option。
 
 构建脚本会在 `~/Library/Application Support/LynxVoice/macos-signing/` 生成一次本地开发签名证书并复用，因此首次授权后重新编译不需要再次添加权限（删除该目录或使用不同签名身份后需要重新授权）。
 

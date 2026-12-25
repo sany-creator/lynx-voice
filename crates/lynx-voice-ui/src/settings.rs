@@ -381,7 +381,7 @@ pub fn SettingsWindow() -> Element {
                     }
                 }
 
-                // Hairline divider
+                // Row: Inline preedit toggle switch (Linux/Windows input methods only)
                 if cfg!(not(target_os = "macos")) {
                     div {
                         height: "1px",
@@ -389,10 +389,6 @@ pub fn SettingsWindow() -> Element {
                         margin_right: "14px",
                         background_color: "{HAIRLINE}",
                     }
-                }
-
-                // Row: Live text toggle switch (macOS has no inline preedit yet)
-                if cfg!(not(target_os = "macos")) {
                     div {
                         height: "44px",
                         padding_left: "14px",
@@ -433,6 +429,58 @@ pub fn SettingsWindow() -> Element {
                                 background_color: "{SWITCH_KNOB}",
                                 box_shadow: "{SWITCH_KNOB_SHADOW}",
                             }
+                        }
+                    }
+                }
+
+                // Hairline divider
+                div {
+                    height: "1px",
+                    margin_left: "14px",
+                    margin_right: "14px",
+                    background_color: "{HAIRLINE}",
+                }
+
+                // Row: Floating pill live text toggle switch
+                div {
+                    height: "44px",
+                    padding_left: "14px",
+                    padding_right: "14px",
+                    display: "flex",
+                    flex_direction: "row",
+                    align_items: "center",
+                    justify_content: "space-between",
+
+                    span {
+                        font_size: "13px",
+                        color: "{TEXT_PRIMARY}",
+                        "悬浮窗显示实时文字"
+                    }
+
+                    button {
+                        width: "38px",
+                        height: "22px",
+                        border_radius: "11px",
+                        padding_left: "2px",
+                        padding_right: "2px",
+                        padding_top: "2px",
+                        padding_bottom: "2px",
+                        background_color: if cur.show_pill_text { ACCENT_PRIMARY } else { SWITCH_OFF_BG },
+                        display: "flex",
+                        flex_direction: "row",
+                        align_items: "center",
+                        justify_content: if cur.show_pill_text { "flex-end" } else { "flex-start" },
+                        onclick: move |_| {
+                            let next_val = !cur.show_pill_text;
+                            apply_update(&move |s| s.show_pill_text = next_val);
+                        },
+
+                        div {
+                            width: "18px",
+                            height: "18px",
+                            border_radius: "9px",
+                            background_color: "{SWITCH_KNOB}",
+                            box_shadow: "{SWITCH_KNOB_SHADOW}",
                         }
                     }
                 }

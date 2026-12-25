@@ -23,6 +23,9 @@ use crate::state::{
 };
 use crate::theme::CANVAS_ARGB;
 
+const PILL_WINDOW_WIDTH: f64 = 340.0;
+const PILL_WINDOW_HEIGHT: f64 = 176.0;
+
 #[cfg(target_os = "macos")]
 fn configure_macos_activation_policy(mode: ViewMode) {
     use objc2::MainThreadMarker;
@@ -145,7 +148,7 @@ fn App() -> Element {
 fn pill_window(cfg: &CliConfig, capabilities: HostCapabilities) -> WindowConfig {
     let window = WindowConfig::default()
         .with_title("LynxVoice")
-        .with_size(340.0, 104.0)
+        .with_size(PILL_WINDOW_WIDTH, PILL_WINDOW_HEIGHT)
         .with_resizable(false);
     if !cfg.transparent {
         return window.with_background_color(CANVAS_ARGB);
@@ -215,10 +218,15 @@ fn main() {
             });
         }
         ViewMode::Dashboard => {
+            let (width, height, min_width, min_height) = if cfg!(target_os = "macos") {
+                (440.0, 520.0, 420.0, 480.0)
+            } else {
+                (440.0, 564.0, 420.0, 520.0)
+            };
             let win = WindowConfig::default()
                 .with_title("LynxVoice")
-                .with_size(440.0, 520.0)
-                .with_min_size(420.0, 480.0)
+                .with_size(width, height)
+                .with_min_size(min_width, min_height)
                 .with_background_color(CANVAS_ARGB);
             lynx_host::run_window(win, DioxusApp::new(App));
         }
@@ -261,10 +269,18 @@ mod tests {
         let app = DioxusApp::new(PillWindow).with_compiled_css(
             include_bytes!(concat!(env!("OUT_DIR"), "/pill.lynx.css")).as_slice(),
         );
-        let frame = lynx_host::render_headless(340, 104, 1.0, app)
-            .expect("macOS headless renderer should produce a frame");
-        assert_eq!(frame.width, 340);
-        assert_eq!(frame.height, 104);
-        assert_eq!(frame.rgba.len(), 340 * 104 * 4);
+        let frame = lynx_host::render_headless(
+            PILL_WINDOW_WIDTH as u32,
+            PILL_WINDOW_HEIGHT as u32,
+            1.0,
+            app,
+        )
+        .expect("macOS headless renderer should produce a frame");
+        assert_eq!(frame.width, PILL_WINDOW_WIDTH as u32);
+        assert_eq!(frame.height, PILL_WINDOW_HEIGHT as u32);
+        assert_eq!(
+            frame.rgba.len(),
+            PILL_WINDOW_WIDTH as usize * PILL_WINDOW_HEIGHT as usize * 4
+        );
     }
 }
