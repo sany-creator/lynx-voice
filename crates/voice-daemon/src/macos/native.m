@@ -11,6 +11,8 @@
 #import <CoreGraphics/CoreGraphics.h>
 #import <Foundation/Foundation.h>
 
+#include <notify.h>
+
 #include <errno.h>
 #include <pthread.h>
 #include <stdbool.h>
@@ -83,6 +85,35 @@ int lynx_macos_accessibility_trusted(int prompt) {
                    : 0;
     }
     return AXIsProcessTrusted() ? 1 : 0;
+}
+
+// Blocks until TCC reports an Accessibility authorization change. macOS caches
+// AXIsProcessTrusted for the process lifetime, so a daemon started before the
+// grant has to restart itself after the notification arrives.
+void lynx_macos_wait_accessibility_change(void) {
+    static NSString *const name =
+        @"com.apple.TCC.kTCCServiceAccessibility.authorization.changed";
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    int token = 0;
+    uint32_t status = notify_register_dispatch(
+        name.UTF8String, &token,
+        dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^(int t) {
+          (void)t;
+          dispatch_semaphore_signal(sem);
+        });
+    id observer = [[NSDistributedNotificationCenter defaultCenter]
+        addObserverForName:name
+                    object:nil
+                     queue:[NSOperationQueue new]
+                usingBlock:^(NSNotification *note) {
+                  (void)note;
+                  dispatch_semaphore_signal(sem);
+                }];
+    dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
+    if (status == NOTIFY_STATUS_OK) {
+        notify_cancel(token);
+    }
+    [[NSDistributedNotificationCenter defaultCenter] removeObserver:observer];
 }
 
 static bool lv_ax_bool_attribute(AXUIElementRef element, CFStringRef attribute,

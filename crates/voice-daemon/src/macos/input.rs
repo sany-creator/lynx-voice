@@ -5,6 +5,7 @@ use std::io;
 
 unsafe extern "C" {
     fn lynx_macos_accessibility_trusted(prompt: i32) -> i32;
+    fn lynx_macos_wait_accessibility_change();
     fn lynx_macos_focused_element_editable(pid: i32) -> i32;
     fn lynx_macos_post_text(utf8: *const std::ffi::c_char) -> i32;
     fn lynx_macos_wake_app(pid: i32);
@@ -14,6 +15,12 @@ unsafe extern "C" {
 pub fn accessibility_trusted(prompt: bool) -> bool {
     // SAFETY: pure TCC status query; `prompt` may open the system permission dialog.
     unsafe { lynx_macos_accessibility_trusted(i32::from(prompt)) != 0 }
+}
+
+/// Blocks until macOS posts an Accessibility authorization change notification.
+pub fn wait_for_accessibility_change() {
+    // SAFETY: waits on system notifications without touching caller memory.
+    unsafe { lynx_macos_wait_accessibility_change() };
 }
 
 /// Returns whether the frontmost app currently has an editable text element

@@ -30,6 +30,10 @@ const CTL_CANCEL: u8 = 2;
 /// Global shutdown flag toggled by `SIGINT`/`SIGTERM` or IPC `shutdown`.
 static SIGNAL_SHUTDOWN: AtomicBool = AtomicBool::new(false);
 
+/// Set when a macOS permission grant requires re-exec to refresh TCC state.
+#[cfg(target_os = "macos")]
+static RESTART_REQUESTED: AtomicBool = AtomicBool::new(false);
+
 extern "C" fn handle_termination_signal(_sig: std::ffi::c_int) {
     SIGNAL_SHUTDOWN.store(true, Ordering::SeqCst);
 }
@@ -1039,8 +1043,15 @@ pub fn run_daemon(cfg: DaemonConfig) -> io::Result<()> {
         if !crate::macos::input::accessibility_trusted(false) {
             let _ = crate::macos::input::accessibility_trusted(true);
             eprintln!(
-                "[hotkey] 未授予输入监听权限，请在“系统设置 → 隐私与安全性 → 系统与 App 保护覆盖（旧版为辅助功能）”中允许后才能使用快捷键"
+                "[hotkey] 尚未获得辅助功能权限，请在“系统设置 → 隐私与安全性 → 辅助功能”中允许 LynxVoice，授权后将自动生效"
             );
+            let _ = thread::Builder::new()
+                .name("lynx-voice-tcc-observer".into())
+                .spawn(|| {
+                    crate::macos::input::wait_for_accessibility_change();
+                    eprintln!("[hotkey] 检测到辅助功能权限变更，正在重启以启用快捷键");
+                    RESTART_REQUESTED.store(true, Ordering::SeqCst);
+                });
         }
         let _ = thread::Builder::new()
             .name("lynx-voice-mic-permission".into())
@@ -1066,8 +1077,15 @@ pub fn run_daemon(cfg: DaemonConfig) -> io::Result<()> {
         .then(|| crate::ui::UiSupervisor::spawn(&cfg.socket_path, cfg.ui_bin.as_deref()))
         .flatten();
 
+    #[cfg(target_os = "macos")]
+    let mut restart_requested = false;
     loop {
         if shutdown.load(Ordering::Acquire) || SIGNAL_SHUTDOWN.load(Ordering::Acquire) {
+            break;
+        }
+        #[cfg(target_os = "macos")]
+        if RESTART_REQUESTED.swap(false, Ordering::SeqCst) {
+            restart_requested = true;
             break;
         }
         if let Some(ui) = &mut ui_supervisor {
@@ -1125,6 +1143,17 @@ pub fn run_daemon(cfg: DaemonConfig) -> io::Result<()> {
     let _ = job_tx.send(WorkerJob::Shutdown);
     let _ = worker_handle.join();
     let _ = std::fs::remove_file(&cfg.socket_path);
+    #[cfg(target_os = "macos")]
+    if restart_requested {
+        use std::os::unix::process::CommandExt;
+        let exe = std::env::current_exe()?;
+        let args: Vec<_> = std::env::args_os().skip(1).collect();
+        drop(listener);
+        drop(_instance_guard);
+        let err = std::process::Command::new(exe).args(args).exec();
+        eprintln!("[daemon] 重启失败: {err}");
+        return Err(err);
+    }
     eprintln!("[daemon] stopped cleanly");
     Ok(())
 }
