@@ -1,10 +1,4 @@
-#[cfg(unix)]
-#[path = "../unix_cli.rs"]
-mod unix_cli;
-#[cfg(unix)]
-fn main() -> std::process::ExitCode {
-    unix_cli::main()
-}
+//! Legacy Windows CLI wrapper. Linux/macOS use the unified `lynx-voice` binary.
 
 #[cfg(windows)]
 fn main() -> std::process::ExitCode {
@@ -59,18 +53,17 @@ fn main() -> std::process::ExitCode {
     }
     let ok = cmd.arg(&arg).status().is_ok_and(|s| s.success());
     if arg == "status" {
-        println!(
-            "{}",
-            if ok {
-                "语音输入正在运行"
-            } else {
-                "语音输入未运行"
-            }
-        );
+        println!("{}", if ok { "语音输入正在运行" } else { "语音输入未运行" });
     }
     if ok {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
     }
+}
+
+#[cfg(not(windows))]
+fn main() -> std::process::ExitCode {
+    eprintln!("请使用 lynx-voice 统一入口");
+    std::process::ExitCode::FAILURE
 }

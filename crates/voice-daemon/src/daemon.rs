@@ -63,9 +63,13 @@ pub struct DaemonConfig {
     pub doubao: DoubaoConfig,
     pub warmup_on_start: bool,
     pub preroll_on_start_ms: u32,
-    pub spawn_ui: bool,
-    pub ui_bin: Option<PathBuf>,
     pub hotkey_enabled: bool,
+}
+
+/// Optional callbacks used when the daemon runs inside the unified application.
+#[derive(Clone, Default)]
+pub struct DaemonHooks {
+    pub on_settings: Option<Arc<dyn Fn() -> Result<(), String> + Send + Sync>>,
 }
 
 impl Default for DaemonConfig {
@@ -77,8 +81,6 @@ impl Default for DaemonConfig {
             doubao: DoubaoConfig::default(),
             warmup_on_start: true,
             preroll_on_start_ms: 300,
-            spawn_ui: true,
-            ui_bin: None,
             hotkey_enabled: cfg!(target_os = "macos"),
         }
     }
@@ -993,6 +995,10 @@ fn spawn_macos_hotkey(
 
 /// Run the Unix domain socket daemon until `shutdown` command or `SIGINT`/`SIGTERM`.
 pub fn run_daemon(cfg: DaemonConfig) -> io::Result<()> {
+    run_daemon_with_hooks(cfg, DaemonHooks::default())
+}
+
+pub fn run_daemon_with_hooks(cfg: DaemonConfig, hooks: DaemonHooks) -> io::Result<()> {
     let Some(_instance_guard) = try_acquire_daemon_lock(&cfg.socket_path) else {
         eprintln!(
             "[daemon] another instance already running for {}; exiting",
@@ -1072,11 +1078,6 @@ pub fn run_daemon(cfg: DaemonConfig) -> io::Result<()> {
         );
     }
 
-    let mut ui_supervisor = cfg
-        .spawn_ui
-        .then(|| crate::ui::UiSupervisor::spawn(&cfg.socket_path, cfg.ui_bin.as_deref()))
-        .flatten();
-
     #[cfg(target_os = "macos")]
     let mut restart_requested = false;
     loop {
@@ -1087,9 +1088,6 @@ pub fn run_daemon(cfg: DaemonConfig) -> io::Result<()> {
         if RESTART_REQUESTED.swap(false, Ordering::SeqCst) {
             restart_requested = true;
             break;
-        }
-        if let Some(ui) = &mut ui_supervisor {
-            ui.check(&cfg.socket_path, cfg.ui_bin.as_deref());
         }
         match listener.accept() {
             Ok((stream, _addr)) => {
@@ -1109,6 +1107,7 @@ pub fn run_daemon(cfg: DaemonConfig) -> io::Result<()> {
                 let shutdown = Arc::clone(&shutdown);
                 let next_session_seq = Arc::clone(&next_session_seq);
                 let default_engine = cfg.default_engine.clone();
+                let hooks = hooks.clone();
 
                 thread::Builder::new()
                     .name(format!("voice-client-{client_id}"))
@@ -1122,6 +1121,7 @@ pub fn run_daemon(cfg: DaemonConfig) -> io::Result<()> {
                             shutdown,
                             next_session_seq,
                             default_engine,
+                            hooks,
                         );
                     })
                     .ok();
@@ -1137,9 +1137,6 @@ pub fn run_daemon(cfg: DaemonConfig) -> io::Result<()> {
     }
 
     signal_active_ctl(&shared, None, CTL_CANCEL);
-    if let Some(mut ui) = ui_supervisor.take() {
-        ui.stop();
-    }
     let _ = job_tx.send(WorkerJob::Shutdown);
     let _ = worker_handle.join();
     let _ = std::fs::remove_file(&cfg.socket_path);
@@ -1168,6 +1165,7 @@ fn handle_client(
     shutdown: Arc<AtomicBool>,
     next_session_seq: Arc<AtomicU64>,
     default_engine: String,
+    hooks: DaemonHooks,
 ) {
     for line_res in reader.lines() {
         let line = match line_res {
@@ -1198,6 +1196,22 @@ fn handle_client(
                 let ev = shared.lock().map(|s| s.history_event()).unwrap_or_else(|_| {
                     Event::error(None, "state_poisoned", None, None)
                 });
+                sink.send_direct(&ev.to_ndjson_line());
+            }
+            Command::Settings => {
+                let result = match &hooks.on_settings {
+                    Some(open) => open(),
+                    None => Err("设置窗口不可用".to_owned()),
+                };
+                let ev = match result {
+                    Ok(()) => shared
+                        .lock()
+                        .map(|s| s.status_event())
+                        .unwrap_or_else(|_| Event::error(None, "state_poisoned", None, None)),
+                    Err(message) => {
+                        Event::error(None, "settings_failed", Some(message), None)
+                    }
+                };
                 sink.send_direct(&ev.to_ndjson_line());
             }
             Command::Start {

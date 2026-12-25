@@ -5,6 +5,9 @@ edition = "2021"
 license.workspace = true
 description = "Low-latency streaming voice input daemon with Unix socket NDJSON IPC"
 
+[features]
+legacy-windows = []
+
 [lib]
 name = "voice_daemon"
 path = "src/lib.rs"
@@ -12,10 +15,12 @@ path = "src/lib.rs"
 [[bin]]
 name = "voice-daemon"
 path = "src/main.rs"
+required-features = ["legacy-windows"]
 
 [[bin]]
 name = "voice-cli"
 path = "src/bin/voice_cli.rs"
+required-features = ["legacy-windows"]
 
 [dependencies]
 base64 = "0.22.1"

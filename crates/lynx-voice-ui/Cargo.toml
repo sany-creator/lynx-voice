@@ -7,9 +7,13 @@ license.workspace = true
 publish = false
 description = "Minimal floating voice capsule and diagnostics dashboard built on lynx-rust"
 
+[features]
+legacy-windows = []
+
 [[bin]]
 name = "lynx-voice-ui"
 path = "src/main.rs"
+required-features = ["legacy-windows"]
 
 [dependencies]
 voice-config = { path = "../voice-config" }

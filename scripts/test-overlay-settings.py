@@ -16,8 +16,9 @@ if not (runtime.name.startswith("lwl.") and os.environ.get("LYNX_NIRI_CFG") == s
     raise SystemExit("Requires scripts/run-in-isolated-wayland.sh")
 
 release = Path(__file__).resolve().parents[1] / "target/release"
+binary = release / "lynx-voice"
 sock = runtime / "settings-test.sock"
-cli = [release / "voice-cli", "--socket", sock]
+base = [binary, "--socket", sock]
 audio = runtime / "mock.wav"
 with wave.open(str(audio), "wb") as wav:
     wav.setparams((1, 2, 16000, 0, "NONE", ""))
@@ -40,7 +41,7 @@ def settings_visible():
 
 
 def wait_for(condition, label):
-    for _ in range(40):
+    for _ in range(80):
         if condition():
             return
         time.sleep(0.05)
@@ -48,52 +49,59 @@ def wait_for(condition, label):
 
 
 def test():
-    # No supervisor: an automatic restart must not mask a crash.
-    daemon = sp.Popen([release / "voice-daemon", "--engine", "mock", "--commit",
-                       "dry-run", "--no-ui", "--socket", sock])
+    daemon = sp.Popen([*base, "serve", "--engine", "mock", "--commit", "dry-run"])
     try:
         wait_for(sock.is_socket, "service did not start")
-        ui = sp.Popen([release / "lynx-voice-ui", "--mode", "pill", "--transparent",
-                       "--anchor", "bottom", "--ipc", sock])
         try:
             pointer.Start()
-            time.sleep(0.6)
+            time.sleep(0.8)
             for cycle in range(3):
-                replay = sp.Popen([*cli, "replay", audio, "--pace", "1"], stdout=sp.DEVNULL)
+                replay = sp.Popen([*base, "ctl", "replay", str(audio), "--pace", "1"], stdout=sp.DEVNULL)
                 try:
                     time.sleep(0.45)
-                    assert ui.poll() is None, ui.returncode
+                    assert daemon.poll() is None, daemon.returncode
                     layers = sp.check_output(["niri", "msg", "layers"], text=True)
-                    assert "lynx-voice-ui" in layers.split("Overlay layer:", 1)[1]
+                    assert "lynx-voice" in layers.split("Overlay layer:", 1)[1]
                     # Default 1280x720 Mutter output, nested niri with decorations.
                     move(-1800, -1400)
                     move(640, 640)
                     move(-16, 7)
                     move(16, 0)
                     time.sleep(1.25)
-                    move(108, 0)
+                    move(108, -33)
+                    time.sleep(0.2)
                     pointer.NotifyPointerButton(272, True)
                     time.sleep(0.06)
                     pointer.NotifyPointerButton(272, False)
                     # Leave the pointer on the icon until unmap sends MouseLeave.
                     wait_for(settings_visible, "settings did not open")
-                    status = json.loads(sp.check_output([*cli, "status"]))
+                    status = json.loads(sp.check_output([*base, "ctl", "status"]))
                     assert status["state"] == "idle" and status["sessions_completed"] == 0
                     sp.run(["niri", "msg", "action", "close-window"], check=True)
                     wait_for(lambda: not settings_visible(), "settings did not close")
                     time.sleep(0.3)
-                    assert ui.poll() is None, ui.returncode
+                    assert daemon.poll() is None, daemon.returncode
                     print(f"PASS: settings cycle {cycle + 1}", flush=True)
                 finally:
                     replay.terminate()
                     replay.wait(timeout=2)
+            subprocess_result = sp.run([*base, "settings"])
+            assert subprocess_result.returncode == 0
+            wait_for(settings_visible, "settings did not open from CLI")
+            sp.run(["niri", "msg", "action", "close-window"], check=True)
+            wait_for(lambda: not settings_visible(), "settings did not close")
+            print("PASS: settings command", flush=True)
+            assert sp.run([*base, "stop"]).returncode == 0
+            assert daemon.wait(timeout=3) == 0
         finally:
-            ui.terminate()
-            ui.wait(timeout=2)
+            if daemon.poll() is None:
+                daemon.terminate()
+                daemon.wait(timeout=2)
             pointer.Stop()
     finally:
-        daemon.terminate()
-        daemon.wait(timeout=2)
+        if daemon.poll() is None:
+            daemon.terminate()
+            daemon.wait(timeout=2)
 
 
 test()

@@ -1,5 +1,7 @@
 # `voice-daemon` End-to-End Verification Results
 
+> 历史记录：以下数据来自早期三二进制结构（`voice-daemon` / `voice-cli` / `lynx-voice-ui`）。现行 Linux/macOS 入口为统一的 `lynx-voice`。
+
 **Date:** 2026-12-19  
 **Host:** Linux, AMD Ryzen 7 5800X, PipeWire 1.6.11  
 **Runtime:** `libsherpa-onnx-c-api.so` **1.13.8** (`sha1=11afbd00`), `num_threads=2`, `tail_pad_ms=800` (12,800 zero `f32` samples before `InputFinished()`)  

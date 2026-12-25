@@ -33,66 +33,27 @@
 ## 2. Views
 
 ### 2.1 Overlay Pill（悬浮录音胶囊）
-- **尺寸**：逻辑像素 `420 × 104`（外边距 `9px 10px`，胶囊本体 `400 × 86`，圆角 `22px`）。
-- **结构**：
-  1. **顶栏状态条（19px）**：左侧 `状态圆点 + 中文状态 + 引擎短标签`；右侧 `快捷键 / TTFP / 尾延迟 / 错误码` 徽章。
-  2. **主体内容区（39px）**：左侧 `34×34` 几何图标槽；右侧文字/按钮槽。
-  3. **底部状态轨（3px）**：随录音 → 流式 → 精修 → 完成推进至 100%。
-- **6 个确定性状态（支持 `--state` 直接渲染验证）**：
+- 透明画布 `340 × 176`，胶囊本体 `164 × 38`、`19px` 圆角；录音时显示呼吸圆点、7 柱声波与计时，识别中最多显示三行实时文字。
+- 进入与退出使用淡入/淡出与轻微上浮/下沉；鼠标悬停一秒后右侧出现设置按钮，点击会先取消当前录音再打开设置窗口。
+- 错误状态显示简短提示并在自动隐藏前允许点击关闭。
 
-| State | Visual Accent | Leading Glyph | Primary Content | Metric Badge |
-| --- | --- | --- | --- | --- |
-| `idle` | Slate `#64748B` | CSS 麦克风圆标 | `按住快捷键开始语音输入` | `Alt+Space` |
-| `listening` | Emerald `#10B981` | 5 柱动态电平条 | `正在收音，请直接说话…` | `00.8s · -42 dB` |
-| `streaming` | Cyan `#22D3EE` | 5 柱流式电平条 | **已确认白字** + *青色 partial* `"就是平凡的啊..."` | `TTFP 184ms · 01.9s` |
-| `correcting` | Amber `#F59E0B` | 三阶精修光条 | 灰白前文 + 琥珀色纠偏段 | `2-pass 精修中` |
-| `done` | Emerald `#10B981` | `OK` 徽章 | `"这个是频繁的啊，不认识记下来，frequently，频繁的。"` | `尾延迟 310ms` |
-| `error` | Crimson `#F43F5E` | `!` 告警圆标 | `连接超时，请重试或切换本地 x-asr` + `重试` 按钮 | `WS 1006 断开` |
-
-### 2.2 Dashboard（控制台 / 设置与基准视图）
-- **尺寸**：逻辑像素 `720 × 560`（最小 `680 × 520`）。
-- **四区布局**：
-  1. **顶部标题栏（40px）**：`LV` 渐变徽标、当前状态 pill、`模拟回放 2.wav` 主操作按钮。
-  2. **悬浮胶囊实时预览区（124px）**：内嵌复用 `OverlayPillCard`，右侧 6 个状态快捷切换按钮（`就绪 / 收音 / 流式 / 精修 / 完成 / 异常`）。
-  3. **中层双栏配置（162px）**：
-     - 左：**ASR 识别引擎**（`Doubao 长连接` / `本地 x-asr (960ms)` / `混合模式`），切换时实时联动延迟预算图。
-     - 右：**上屏提交策略**（`剪贴板 + 粘贴` / `wtype` / `Fcitx5 桥接规划`）。
-  4. **底层双栏分析与历史（弹性填充 ≥176px）**：
-     - 左：**延迟预算拆解条形图**（总览堆叠条 + `冷启动` / `TTFP 首字` / `流式抖动` / `尾延迟` 四项独立横向条）。
-     - 右：**近期转写记录**（可滚动列表，每条显示时间、引擎、pass 数、TTFP/尾延迟与完整转写文本）。
+### 2.2 Settings（设置面板）
+- 普通可聚焦窗口，Linux 默认 `440 × 564`、macOS 默认 `440 × 520`，与胶囊共用同一 UI 事件循环。
+- 支持修改快捷键、按住/点按模式、识别模式与实时文字显示；所有修改直接读写 `lynxvoice.conf`。同一时间最多存在一个设置窗口，关闭后再次打开会复用槽位。
 
 ---
 
-## 3. Real `2.wav` Replay Timeline (`--simulate-replay`)
-
-采用纯 `std::thread` + `LynxBridge::post_with_context` + generation counter（零 tokio 依赖，重复点击可安全抢占旧任务）：
-
-| Elapsed | State | Transcript Progression | Badge |
-| ---: | --- | --- | --- |
-| 0 ms | `listening` | *(收音起始)* | `00.0s · 收音` |
-| 420 ms | `listening` | *(语音能量抬升)* | `00.4s · 收音` |
-| 980 ms | `streaming` | *(partial)* `就是平凡的啊...` | `TTFP 184ms` |
-| 1800 ms | `streaming` | **这个是频繁的啊，** + *不认识记下来* | `01.8s · 流式` |
-| 2650 ms | `streaming` | **这个是频繁的啊，不认识记下来，** + *frequently 频繁的* | `02.7s · 流式` |
-| 3330 ms | `correcting` | 这个是频繁的啊，不认识记下来，**frequently，频繁的。** | `2-pass 精修中` |
-| 3640 ms | `done` | `这个是频繁的啊，不认识记下来，frequently，频繁的。` | `尾延迟 310ms` |
-
-完成后自动将该次会话置顶写入“近期转写记录”列表。
-
----
-
-## 4. CLI Verification Flags
+## 4. 统一入口与调试
 
 ```text
-lynx-voice-ui [--mode pill|dashboard] [--state idle|listening|streaming|correcting|done|error] [--simulate-replay]
+lynx-voice [start|ensure|stop|restart|status|settings|logs]
 ```
-- `--mode`: 默认 `dashboard`；`pill` 打开 `340×176` 胶囊视图。
-- `--state`: 立即以确定性静态状态渲染（不启动后台定时线程），便于无头 Wayland 截图回归。
-- `--simulate-replay`: 启动时自动触发 `2.wav` 全链路时序回放。
+
+`lynx-voice` 是统一可执行文件。默认命令在后台拉起自身隐藏的 `serve` 模式：主线程运行平台 UI 事件循环，后台线程运行语音服务和本地 IPC，设置窗口也在同一事件循环中打开。`ensure` 供 fcitx5 插件按需拉起服务，`status` 和设置打开都通过本地 socket 与常驻进程通信。CLI 不参与音频与识别流程，只作为命令客户端。`ctl` 保留录音控制、回放和事件监听，用于隔离 Wayland 回归测试。
 
 ## 5. 录音提示窗口
 
-透明录音提示通过 `HostCapabilities` 查询 `WindowPresentation::Overlay` 支持情况。支持时通过 `WindowPresentation::Overlay(OverlayConfig { anchor })` 同时指定悬浮窗及其位置，并独立关闭边框和键盘聚焦。默认在屏幕底部向内偏移 8 个逻辑像素。设置界面和非透明预览保持普通窗口。
+透明录音提示通过 `HostCapabilities` 查询 `WindowPresentation::Overlay` 支持情况。支持时通过 `WindowPresentation::Overlay(OverlayConfig { anchor })` 同时指定悬浮窗及其位置，并独立关闭边框和键盘聚焦。默认在屏幕底部向内偏移 8 个逻辑像素。设置界面是同一 UI 事件循环中的第二个普通窗口。
 
 Linux 的原生悬浮层需要 EGL 和 Wayland Layer Shell。缺少该能力时，应用选择由系统定位的普通窗口，实际位置、层级和隐藏行为受桌面环境限制。使用 `scripts/test-overlay-lifecycle.sh` 在隔离的 niri 会话中验证原生悬浮层。
 
@@ -105,8 +66,8 @@ Linux 的原生悬浮层需要 EGL 和 Wayland Layer Shell。缺少该能力时�
 回归测试需要 `dbus-python` 和默认的 1280×720 隔离显示器。在仓库根目录运行：
 
 ```bash
-scripts/run-in-isolated-wayland.sh --log target/settings-regression.log --delay-secs 16 -- python scripts/test-overlay-settings.py
+scripts/run-in-isolated-wayland.sh --log target/settings-regression.log --delay-secs 22 -- python scripts/test-overlay-settings.py
 grep 'PASS: settings cycle' target/settings-regression.log
 ```
 
-确认三轮均通过。测试使用模拟录音，点击后将鼠标保持在按钮上，等待设置窗口出现再关闭。悬浮窗由测试单独启动，逐轮验证同一进程存活，避免自动拉起掩盖崩溃。
+确认三轮均通过。测试使用模拟录音，点击后将鼠标保持在按钮上，等待设置窗口出现再关闭。统一进程由测试直接启动，逐轮验证同一进程存活，避免自动拉起掩盖崩溃。
