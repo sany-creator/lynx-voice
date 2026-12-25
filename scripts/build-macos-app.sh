@@ -13,25 +13,29 @@ MACOS_DIR="${CONTENTS}/MacOS"
 FRAMEWORKS_DIR="${CONTENTS}/Frameworks"
 RESOURCES_DIR="${CONTENTS}/Resources"
 
-for bin in voice-daemon voice-cli lynx-voice-ui; do
-  if [[ ! -x "${ROOT_DIR}/target/release/${bin}" ]]; then
-    echo "找不到发布版程序 ${bin}，请先运行：cargo build --release --workspace" >&2
-    exit 1
-  fi
-done
+if [[ ! -x "${ROOT_DIR}/target/release/lynx-voice" ]]; then
+  echo "找不到发布版程序 lynx-voice，请先运行：cargo build --release --workspace" >&2
+  exit 1
+fi
 
 rm -rf "${APP_DIR}"
 mkdir -p "${MACOS_DIR}" "${FRAMEWORKS_DIR}" "${RESOURCES_DIR}"
 
-for bin in voice-daemon voice-cli lynx-voice-ui; do
-  cp "${ROOT_DIR}/target/release/${bin}" "${MACOS_DIR}/${bin}"
-  chmod 755 "${MACOS_DIR}/${bin}"
-done
+cp "${ROOT_DIR}/target/release/lynx-voice" "${MACOS_DIR}/lynx-voice"
+chmod 755 "${MACOS_DIR}/lynx-voice"
 
-SDK_DIR="${ROOT_DIR}/../lynx-rust/.deps/lynx-sdk/current/macos"
-if [[ -f "${SDK_DIR}/libLynx.dylib" ]]; then
-  cp "${SDK_DIR}/libLynx.dylib" "${FRAMEWORKS_DIR}/libLynx.dylib"
+SDK_DIR="${LYNX_SDK_DIR:-}"
+if [[ -z "${SDK_DIR}" ]]; then
+  sdk_lib="$(find "${ROOT_DIR}/target/release/build" -path "*/lynx-host-*/out/lynx-sdk/*/libLynx.dylib" -print -quit 2>/dev/null || true)"
+  if [[ -n "${sdk_lib}" ]]; then
+    SDK_DIR="$(dirname "${sdk_lib}")"
+  fi
 fi
+if [[ -z "${SDK_DIR}" || ! -f "${SDK_DIR}/libLynx.dylib" ]]; then
+  echo "找不到 lynx-host 下载的 macOS SDK（libLynx.dylib）；可通过 LYNX_SDK_DIR 指定" >&2
+  exit 1
+fi
+cp "${SDK_DIR}/libLynx.dylib" "${FRAMEWORKS_DIR}/libLynx.dylib"
 if [[ -f "${SDK_DIR}/icudtl.dat" ]]; then
   cp "${SDK_DIR}/icudtl.dat" "${RESOURCES_DIR}/icudtl.dat"
 fi
@@ -44,7 +48,7 @@ cat >"${CONTENTS}/Info.plist" <<'EOF'
   <key>CFBundleDevelopmentRegion</key>
   <string>zh_CN</string>
   <key>CFBundleExecutable</key>
-  <string>voice-daemon</string>
+  <string>lynx-voice</string>
   <key>CFBundleIdentifier</key>
   <string>com.lynxvoice.app</string>
   <key>CFBundleInfoDictionaryVersion</key>
@@ -115,7 +119,7 @@ sign_app() {
 sign_app
 codesign --verify --deep --strict "${APP_DIR}" >/dev/null
 
-if [[ ! -x "${MACOS_DIR}/voice-daemon" || ! -f "${CONTENTS}/Info.plist" ]]; then
+if [[ ! -x "${MACOS_DIR}/lynx-voice" || ! -f "${CONTENTS}/Info.plist" ]]; then
   echo "LynxVoice.app 生成失败" >&2
   exit 1
 fi

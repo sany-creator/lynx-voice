@@ -1,6 +1,6 @@
 # `crates/lynx-host` Linux Overlay Gaps & Minimal Patch Proposal
 
-> 以下是实现前的历史提案。现行窗口接口及平台限制见[录音提示窗口](design.md#5-录音提示窗口)。
+> 以下是实现前的历史提案。现行窗口接口及平台限制见[录音提示窗口](specs/0002-ui-ux-design.md#5-录音提示窗口)。
 
 本文件记录将 **LynxVoice Overlay Pill** 升级为真正的 **Wayland + niri 无焦点悬浮胶囊** 时，`lynx-host` 当前的最小能力缺口与建议补丁（**不修改** `lynx-rust` 源码）。
 

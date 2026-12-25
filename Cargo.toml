@@ -3,6 +3,7 @@ members = [
   "crates/voice-config",
   "crates/voice-daemon",
   "crates/lynx-voice-ui",
+  "crates/lynx-voice",
 ]
 resolver = "3"
 

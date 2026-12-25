@@ -1,3 +1,8 @@
+//! Legacy Windows wrapper binary (`legacy-windows` feature).
+//!
+//! Linux/macOS use the unified `lynx-voice` binary and `crates/lynx-voice-ui::runtime`.
+//! Keep this entrypoint isolated until Windows also moves to the unified runtime.
+
 #![deny(unsafe_code)]
 #![cfg_attr(windows, windows_subsystem = "windows")]
 

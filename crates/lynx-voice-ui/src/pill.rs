@@ -410,8 +410,8 @@ fn SettingsShortcut(session: Option<String>, exiting: bool) -> Element {
                             return;
                         }
                         std::thread::spawn(move || {
-                            if crate::ipc::open_settings(path, id).is_err() {
-                                eprintln!("无法打开设置");
+                            if let Err(err) = crate::ipc::open_settings(path, id) {
+                                eprintln!("无法打开设置：{err}");
                             }
                         });
                     }

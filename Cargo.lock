@@ -1131,6 +1131,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "lynx-voice"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "lynx-host",
+ "lynx-voice-ui",
+ "serde_json",
+ "voice-config",
+ "voice-daemon",
+]
+
+[[package]]
 name = "lynx-voice-ui"
 version = "0.1.0"
 dependencies = [

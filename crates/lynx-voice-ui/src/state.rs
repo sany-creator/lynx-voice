@@ -36,6 +36,12 @@ pub struct FramePacer {
     next: Instant,
 }
 
+impl Default for FramePacer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl FramePacer {
     pub fn new() -> Self {
         Self {
@@ -71,6 +77,12 @@ pub fn set_window_handle(handle: WindowHandle) {
 pub fn set_pill_visible(visible: bool) {
     if let Some(handle) = WINDOW_HANDLE.get() {
         let _ = handle.set_visible(visible);
+    }
+}
+
+pub fn close_pill_window() {
+    if let Some(handle) = WINDOW_HANDLE.get() {
+        handle.close();
     }
 }
 

@@ -1,0 +1,22 @@
+[package]
+name = "lynx-voice"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Unified LynxVoice CLI, resident service and overlay UI"
+
+[[bin]]
+name = "lynx-voice"
+path = "src/main.rs"
+
+[dependencies]
+voice-daemon = { path = "../voice-daemon" }
+voice-config = { path = "../voice-config" }
+lynx-voice-ui = { path = "../lynx-voice-ui" }
+lynx-host = "0.3.0"
+serde_json = "1.0"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

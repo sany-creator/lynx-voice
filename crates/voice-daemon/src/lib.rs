@@ -13,5 +13,3 @@ pub mod daemon;
 pub mod macos;
 pub mod protocol;
 pub mod ring_buffer;
-#[cfg(unix)]
-pub mod ui;

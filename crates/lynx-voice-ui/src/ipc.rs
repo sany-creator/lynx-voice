@@ -326,12 +326,21 @@ pub fn parse_event_line(line: &str) -> Option<DaemonEvent> {
     }
 }
 
-/// Wait for the recording to stop before letting Settings take keyboard focus.
+/// Cancel the active recording and ask the resident app to open Settings.
 #[cfg(unix)]
 pub fn open_settings(socket: PathBuf, session: String) -> std::io::Result<()> {
+    request_settings(socket, Some(session))
+}
+
+#[cfg(unix)]
+pub fn request_settings(socket: PathBuf, session: Option<String>) -> std::io::Result<()> {
     let mut stream = UnixStream::connect(&socket)?;
-    let cancel = serde_json::json!({"cmd":"cancel","session_id":session});
+    let cancel = match &session {
+        Some(session) => serde_json::json!({"cmd":"cancel","session_id":session}),
+        None => serde_json::json!({"cmd":"cancel"}),
+    };
     writeln!(stream, "{cancel}\n{{\"cmd\":\"status\"}}")?;
+    stream.flush()?;
     let deadline = Instant::now() + Duration::from_secs(3);
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
@@ -347,20 +356,49 @@ pub fn open_settings(socket: PathBuf, session: String) -> std::io::Result<()> {
         }
         let ev: Value = serde_json::from_str(&line)?;
         match ev["ev"].as_str() {
-            Some("status" | "state") if ev["state"] == "idle" => break,
-            Some("status") if ev["active_session_id"] != session => return Ok(()),
-            Some("state") if ev["session_id"].is_string() && ev["session_id"] != session => {
-                return Ok(());
+            Some("state") if ev["state"] == "idle" => break,
+            Some("status") => {
+                let active = matches!(ev["state"].as_str(), Some("recording" | "correcting"));
+                let same_session = match &session {
+                    Some(id) => ev["active_session_id"].as_str() == Some(id.as_str()),
+                    None => true,
+                };
+                if !active || !same_session {
+                    break;
+                }
+            }
+            Some("state") if ev["session_id"].is_string() => {
+                if let Some(id) = &session
+                    && ev["session_id"].as_str() != Some(id.as_str())
+                {
+                    break;
+                }
             }
             _ => {}
         }
     }
-    let mut child = std::process::Command::new(std::env::current_exe()?)
-        .args(["--mode", "settings", "--ipc"])
-        .arg(socket)
-        .spawn()?;
-    child.wait()?;
-    Ok(())
+
+    let mut stream = UnixStream::connect(&socket)?;
+    stream.write_all(b"{\"cmd\":\"settings\"}\n")?;
+    stream.flush()?;
+    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let mut reader = BufReader::new(stream);
+    line.clear();
+    if reader.read_line(&mut line)? == 0 {
+        return Err(std::io::ErrorKind::UnexpectedEof.into());
+    }
+    let response: Value = serde_json::from_str(&line)?;
+    match response["ev"].as_str() {
+        Some("status") => Ok(()),
+        Some("error") => {
+            let message = response["message"]
+                .as_str()
+                .or_else(|| response["code"].as_str())
+                .unwrap_or("无法打开设置");
+            Err(std::io::Error::other(message.to_owned()))
+        }
+        _ => Err(std::io::Error::other("设置请求响应异常")),
+    }
 }
 
 /// Spawns the IPC subscriber loop with short auto-reconnect backoff.

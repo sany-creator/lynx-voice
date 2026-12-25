@@ -124,6 +124,8 @@ pub enum Command {
         mock_text: Option<String>,
     },
     History,
+    /// Ask the resident application to open its settings window.
+    Settings,
     Shutdown,
 }
 

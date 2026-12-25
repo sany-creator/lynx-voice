@@ -31,7 +31,8 @@ try {
     if ($Test) { $tsfArgs += 'test' }
     & ../tsf-lynxvoice/build.cmd @tsfArgs
     if ($LASTEXITCODE) { throw 'TSF build failed' }
-    cargo build --manifest-path ../Cargo.toml --workspace --locked --release
+    # Windows still uses the legacy three-binary layout during the unified-runtime transition.
+    cargo build --manifest-path ../Cargo.toml --workspace --locked --release --features voice-daemon/legacy-windows,lynx-voice-ui/legacy-windows
     if ($LASTEXITCODE) { throw 'Rust build failed' }
     if ($Test) {
         if (Get-Command gcc.exe -ErrorAction SilentlyContinue) {
