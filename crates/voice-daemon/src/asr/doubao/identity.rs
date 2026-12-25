@@ -63,6 +63,14 @@ impl DeviceIdentity {
 
 /// Default identity cache path (`$XDG_DATA_HOME/lynx-voice/doubao-identity.json`).
 pub fn default_identity_path() -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+            return PathBuf::from(home)
+                .join("Library/Application Support/LynxVoice")
+                .join("doubao-identity.json");
+        }
+    }
     if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
         return PathBuf::from(xdg)
             .join("lynx-voice")

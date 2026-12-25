@@ -1,4 +1,5 @@
 /target
+/build
 /fcitx5-lynxvoice/build
 /.deps
 *.sock

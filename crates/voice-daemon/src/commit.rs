@@ -81,6 +81,26 @@ impl CommitRouter {
                 self.commit_count += 1;
                 Ok(())
             }
+            CommitMode::Mac => {
+                #[cfg(target_os = "macos")]
+                {
+                    crate::macos::input::post_text(text).map_err(|err| {
+                        io::Error::new(
+                            err.kind(),
+                            format!("macOS text insertion failed: {err}"),
+                        )
+                    })?;
+                    self.commit_count += 1;
+                    Ok(())
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "mac commit mode is only available on macOS",
+                    ))
+                }
+            }
         }
     }
 }

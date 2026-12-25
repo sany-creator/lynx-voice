@@ -32,3 +32,6 @@ cc = "1"
 
 [target.'cfg(windows)'.dependencies]
 voice-config = { path = "../voice-config" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+voice-config = { path = "../voice-config" }

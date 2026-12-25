@@ -1,4 +1,4 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod config;
@@ -22,6 +22,102 @@ use crate::state::{
     start_replay,
 };
 use crate::theme::CANVAS_ARGB;
+
+#[cfg(target_os = "macos")]
+fn configure_macos_activation_policy(mode: ViewMode) {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{
+        NSApplication, NSApplicationActivationPolicy, NSViewController, NSWindow, NSWindowStyleMask,
+    };
+    use objc2_core_foundation::{CGPoint, CGRect, CGSize};
+
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let app = NSApplication::sharedApplication(mtm);
+    let policy = match mode {
+        ViewMode::Pill => NSApplicationActivationPolicy::Accessory,
+        ViewMode::Dashboard => NSApplicationActivationPolicy::Regular,
+    };
+    app.setActivationPolicy(policy);
+    if mode == ViewMode::Pill {
+        // Hiding the only window makes AppKit invoke
+        // applicationShouldTerminateAfterLastWindowClosed, which lynx-host answers
+        // with `true`. Keep one tiny transparent click-through window alive so the
+        // resident pill process stays running while idle.
+        let controller = NSViewController::new(mtm);
+        let keeper = NSWindow::windowWithContentViewController(&controller);
+        keeper.setStyleMask(NSWindowStyleMask::Borderless);
+        keeper.setFrame_display(
+            CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(1.0, 1.0)),
+            false,
+        );
+        keeper.setOpaque(false);
+        keeper.setAlphaValue(0.0);
+        keeper.setIgnoresMouseEvents(true);
+        keeper.setHidesOnDeactivate(false);
+        keeper.orderFrontRegardless();
+        std::mem::forget(controller);
+        std::mem::forget(keeper);
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn configure_macos_pill_windows() {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSApplication, NSFloatingWindowLevel};
+
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let app = NSApplication::sharedApplication(mtm);
+    let windows = app.windows();
+    for idx in 0..windows.len() {
+        let window = windows.objectAtIndex(idx);
+        let is_pill = window.level() == NSFloatingWindowLevel;
+        // Transparent HUD windows must not add AppKit's rectangular shadow.
+        // The floating pill itself needs mouse events for the hover settings
+        // shortcut; only the invisible keep-alive helper window passes clicks through.
+        window.setHasShadow(false);
+        window.setIgnoresMouseEvents(!is_pill);
+        if is_pill {
+            enable_macos_pill_hover(&window);
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+fn enable_macos_pill_hover(window: &objc2_app_kit::NSWindow) {
+    use objc2::{msg_send, sel};
+
+    let Some(content_view) = window.contentView() else {
+        return;
+    };
+    for view in content_view.subviews().to_vec() {
+        let areas = view.trackingAreas().to_vec();
+        for area in areas {
+            let Some(owner) = area.owner() else {
+                continue;
+            };
+            // Lynx's embedded ClayViewProvider installs its tracking area as
+            // NSTrackingActiveInKeyWindow. A non-focusable overlay panel never
+            // becomes key, so pointer events would never reach the page and the
+            // hover shortcut would never appear. Switch it to NSTrackingActiveAlways.
+            // Tracked upstream in sany-creator/lynx-rust#5; remove once the SDK
+            // exposes a public pointer-tracking option.
+            let responds: bool =
+                unsafe { msg_send![&*owner, respondsToSelector: sel!(setMouseTrackingMode:)] };
+            if responds {
+                // SAFETY: `owner` responded to setMouseTrackingMode:, and the
+                // argument is the NSInteger tracking mode (3 = ActiveAlways).
+                unsafe {
+                    let _: () = msg_send![&*owner, setMouseTrackingMode: 3isize];
+                }
+            }
+        }
+    }
+}
 
 #[component]
 fn App() -> Element {
@@ -98,9 +194,15 @@ fn main() {
                 include_bytes!(concat!(env!("OUT_DIR"), "/pill.lynx.css")).as_slice(),
             );
             lynx_host::run(move |app| {
+                #[cfg(target_os = "macos")]
+                configure_macos_activation_policy(ViewMode::Pill);
                 let win = pill_window(&cfg, app.capabilities());
                 match app.open(win, app_view) {
                     Ok(handle) => {
+                        #[cfg(target_os = "macos")]
+                        if cfg.transparent {
+                            configure_macos_pill_windows();
+                        }
                         set_window_handle(handle.clone());
                         if start_hidden {
                             let _ = handle.set_visible(false);
@@ -151,5 +253,18 @@ mod tests {
         cfg.transparent = false;
         let preview = pill_window(&cfg, native);
         assert_eq!(preview.presentation, WindowPresentation::Window);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_headless_pill_renders_without_a_visible_window() {
+        let app = DioxusApp::new(PillWindow).with_compiled_css(
+            include_bytes!(concat!(env!("OUT_DIR"), "/pill.lynx.css")).as_slice(),
+        );
+        let frame = lynx_host::render_headless(340, 104, 1.0, app)
+            .expect("macOS headless renderer should produce a frame");
+        assert_eq!(frame.width, 340);
+        assert_eq!(frame.height, 104);
+        assert_eq!(frame.rgba.len(), 340 * 104 * 4);
     }
 }

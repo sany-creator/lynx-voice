@@ -312,12 +312,20 @@ impl AsrEngine for DoubaoEngine {
             if session.cmd_tx.send(SessionCmd::Audio(samples.to_vec())).is_err() {
                 // Drain once more so a terminal worker error isn't masked by `cloud_closed`.
                 let _ = self.drain_events();
-                let err = self
+                let session = self
                     .active
                     .as_mut()
-                    .and_then(|s| s.fatal_error.take())
-                    .unwrap_or_else(|| AsrError::new("cloud_closed", "doubao session closed"));
-                return Err(err);
+                    .ok_or_else(|| AsrError::new("no_session", "doubao session not started"))?;
+                if let Some(err) = session.fatal_error.take() {
+                    return Err(err);
+                }
+                // The upstream closed the stream cleanly (for example after
+                // reaching its per-session duration). Let the daemon finalize
+                // the partial transcript instead of reporting a network error.
+                return Err(AsrError::new(
+                    "session_finished",
+                    "doubao session closed upstream",
+                ));
             }
         }
         Ok(updates)

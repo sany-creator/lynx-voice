@@ -11,6 +11,11 @@ use std::time::{Duration, Instant};
 
 pub use crate::capture::{is_energy_speech, rms_normalized, AUDIO_SAMPLE_RATE, ENERGY_VAD_THRESHOLD};
 
+#[cfg(target_os = "macos")]
+pub use crate::macos::audio::MacAudioSource as LiveAudioSource;
+#[cfg(not(target_os = "macos"))]
+pub use self::PipeWireSource as LiveAudioSource;
+
 /// Poll timeout for live PipeWire reads so session control/watchdogs wake promptly.
 pub const PIPEWIRE_POLL_TIMEOUT_MS: i32 = 50;
 
@@ -132,7 +137,7 @@ impl WavData {
         })?;
         let n_samples = data.len() / 2;
         let mut samples = Vec::with_capacity(n_samples);
-        for frame in data.chunks_exact(2) {
+        for frame in data.as_chunks::<2>().0 {
             samples.push(i16::from_le_bytes([frame[0], frame[1]]));
         }
 

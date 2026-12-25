@@ -1,6 +1,6 @@
 # lynx-voice
 
-Linux 和 Windows x64 语音输入工具。按住配置的快捷键说话，松开直接上屏，平时零打扰。
+macOS（Apple Silicon）、Linux 和 Windows x64 语音输入工具。按住配置的快捷键说话，松开直接上屏，平时零打扰。
 
 Windows 使用 [TSF 语音文本服务](windows/README.md) 实现行内预编辑。安装、构建和测试请参阅 [Windows 说明](windows/README.md)。下面的 Fcitx5 操作适用于 Linux。
 
@@ -8,7 +8,21 @@ Windows 使用 [TSF 语音文本服务](windows/README.md) 实现行内预编辑
 
 <img src="docs/images/pill-listening-v2.png" alt="LynxVoice listening pill" width="380" />
 
-## 快速开始
+## macOS（Apple Silicon）
+
+```bash
+brew install opus
+cargo build --release --workspace
+./scripts/lynx-voice
+```
+
+首次启动时系统会请求**麦克风**和**系统与 App 保护覆盖**（旧版 macOS 为“辅助功能”）权限。请到“系统设置 → 隐私与安全性 → 麦克风 / 系统与 App 保护覆盖”中，添加并勾选 `build/LynxVoice.app`（服务从应用包内运行）。之后在任意输入框按住快捷键说话，松开直接上屏（`Esc` 取消）；不在输入框内时按快捷键不会触发。默认快捷键是 `F8`；Mac 笔记本可能需要配合 `Fn`，也可以在 `./scripts/lynx-voice settings` 里改成右 Control 或右 Option。
+
+构建脚本会在 `~/Library/Application Support/LynxVoice/macos-signing/` 生成一次本地开发签名证书并复用，因此首次授权后重新编译不需要再次添加权限（删除该目录或使用不同签名身份后需要重新授权）。
+
+配置保存在 `~/Library/Application Support/LynxVoice/lynxvoice.conf`。
+
+## Linux 快速开始
 
 ```bash
 # 安装 Fcitx5 插件
@@ -28,7 +42,7 @@ lynx-voice status
 
 - **核心内核（跨平台 Rust）**：会话状态机、音频缓冲与端点控制、统一 `AsrEngine` 接口（当前内置纯 Rust 豆包流式引擎）以及统一 NDJSON 事件协议。
 - **UI 层（`lynx-rust`）**：复用同一套极简胶囊组件与状态驱动，仅由宿主 `lynx-host` 提供各平台的透明悬浮层能力。
-- **平台接入层** 使用 Linux 的 PipeWire 和 `fcitx5-lynxvoice`，或 Windows 的 WinMM 和 `tsf-lynxvoice`。Windows 通过输入法接收快捷键，仅在可编辑的输入框内启动录音。
+- **平台接入层** 使用 macOS 的系统音频、全局快捷键与文字输入能力，Linux 的 PipeWire 和 `fcitx5-lynxvoice`，或 Windows 的 WinMM 和 `tsf-lynxvoice`。Windows 通过输入法接收快捷键，仅在可编辑的输入框内启动录音。
 
 ## 仓库结构
 
@@ -43,6 +57,7 @@ lynx-voice/
 │   ├── lynx-voice                     # 统一 CLI 入口（start / ensure / stop / restart / settings / status / logs）
 │   ├── start.sh                       # 启动后台服务（自动拉起并监管隐藏胶囊）
 │   ├── stop.sh                        # 停止后台服务与胶囊
+│   ├── build-macos-app.sh             # 构建并本地签名 build/LynxVoice.app
 │   ├── test-overlay-lifecycle.sh      # 隔离 Wayland 气泡生命周期回归脚本
 │   └── run-in-isolated-wayland.sh     # 隔离空 mutter + niri 截图验收脚本
 └── docs/                              # 设计稿与端到端结果说明
@@ -51,7 +66,7 @@ lynx-voice/
 ## 构建与测试
 
 ```bash
-# 1. Rust workspace (voice-daemon + voice-cli + lynx-voice-ui)
+# 1. Rust workspace (voice-daemon + voice-cli + lynx-voice-ui)，Linux / macOS
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo build --release --workspace
@@ -97,8 +112,8 @@ cargo run --release -p lynx-voice-ui -- --mode dashboard
 
 ## 依赖说明
 
-- **LynxEngine Linux SDK**：`lynx-voice-ui` 通过相对路径依赖 `../lynx-rust`，运行时自动向上查找 `.deps/lynx-sdk/current/linux/{liblynx.so,icudtl.dat}`（该目录已 `.gitignore`）。
-- **音频编码库**：内置豆包流式引擎运行时动态加载系统 `libopus.so.0`（可通过 `LYNX_VOICE_LIBOPUS_PATH` 或 `--libopus` 覆盖），无需 Python 或外部 `vinput` 脚本。
+- **LynxEngine SDK**：`lynx-voice-ui` 通过相对路径依赖 `../lynx-rust`，构建后会自动准备 `.deps`（已 `.gitignore`），运行时从 `.deps/lynx-sdk/current/{linux,macos,windows}/` 读取对应内核资源。
+- **音频编码库**：内置豆包流式引擎运行时动态加载系统 `libopus`（macOS 可用 `brew install opus`，也可通过 `LYNX_VOICE_LIBOPUS_PATH` 或 `--libopus` 覆盖），无需 Python 或外部 `vinput` 脚本。
 - **性能与设计文档**：见 [docs/e2e-results.md](docs/e2e-results.md)、[docs/design.md](docs/design.md) 与 [docs/design-system-v2.md](docs/design-system-v2.md)。
 
 ## License

@@ -132,7 +132,16 @@ pub fn config_file_path() -> PathBuf {
     PathBuf::from(std::env::var_os("LOCALAPPDATA").expect("LOCALAPPDATA"))
         .join("LynxVoice/lynxvoice.conf")
 }
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
+pub fn config_file_path() -> PathBuf {
+    if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+        return PathBuf::from(home)
+            .join("Library/Application Support/LynxVoice")
+            .join("lynxvoice.conf");
+    }
+    PathBuf::from("/tmp/lynxvoice.conf")
+}
+#[cfg(all(unix, not(target_os = "macos")))]
 pub fn config_file_path() -> PathBuf {
     if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
         return PathBuf::from(xdg).join("fcitx5/conf/lynxvoice.conf");

@@ -17,6 +17,7 @@ fn main() {
 
     let manifest_dir = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("manifest dir"));
     let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").expect("out dir"));
+    link_sibling_deps(&manifest_dir);
 
     if let Some(env_bin) = std::env::var_os("LYNX_CSSC").filter(|v| !v.is_empty()) {
         lynx_css_build::compile_with(
@@ -50,3 +51,19 @@ fn main() {
     lynx_css_build::compile("src/pill.css", "lynx-pill", "pill.lynx.css")
         .expect("compile src/pill.css via lynx-cssc");
 }
+
+#[cfg(unix)]
+fn link_sibling_deps(manifest_dir: &std::path::Path) {
+    let sibling = manifest_dir.join("../../../lynx-rust/.deps");
+    if !sibling.exists() {
+        return;
+    }
+    let local = manifest_dir.join("../../.deps");
+    if local.symlink_metadata().is_ok() {
+        return;
+    }
+    let _ = std::os::unix::fs::symlink("../lynx-rust/.deps", &local);
+}
+
+#[cfg(not(unix))]
+fn link_sibling_deps(_manifest_dir: &std::path::Path) {}

@@ -4,7 +4,7 @@ use crate::asr::doubao::{DoubaoConfig, DoubaoEngine};
 use crate::asr::mock::MockEngine;
 use crate::asr::{EngineRegistry, SessionOptions};
 use crate::audio::{
-    is_energy_speech, rms_normalized, AudioSource, PipeWireSource, WavData, WavSource,
+    is_energy_speech, rms_normalized, AudioSource, LiveAudioSource, WavData, WavSource,
     AUDIO_SAMPLE_RATE,
 };
 use crate::capture::{Capture, Control, Decision, SessionPolicy};
@@ -61,6 +61,7 @@ pub struct DaemonConfig {
     pub preroll_on_start_ms: u32,
     pub spawn_ui: bool,
     pub ui_bin: Option<PathBuf>,
+    pub hotkey_enabled: bool,
 }
 
 impl Default for DaemonConfig {
@@ -74,6 +75,7 @@ impl Default for DaemonConfig {
             preroll_on_start_ms: 300,
             spawn_ui: true,
             ui_bin: None,
+            hotkey_enabled: cfg!(target_os = "macos"),
         }
     }
 }
@@ -564,6 +566,10 @@ impl DaemonWorker {
                     }
                 }
                 Err(err) => {
+                    if err.code == "session_finished" {
+                        stop_reason = "session_finished";
+                        break;
+                    }
                     self.broadcaster.broadcast(&Event::error(
                         Some(session_id.clone()),
                         err.code,
@@ -594,14 +600,7 @@ impl DaemonWorker {
         self.registry.put(engine);
         match finish_res {
             Ok(fin) => {
-                if let Err(err) = self.commit.commit(&session_id, &fin.text) {
-                    self.broadcaster.broadcast(&Event::error(
-                        Some(session_id.clone()),
-                        "commit_failed",
-                        Some(err.to_string()),
-                        None,
-                    ));
-                }
+                let commit_err = self.commit.commit(&session_id, &fin.text).err();
                 self.bump_completed();
                 if let Ok(mut s) = self.shared.lock() {
                     s.record_history(session_id.clone(), fin.engine, fin.text.clone());
@@ -613,7 +612,19 @@ impl DaemonWorker {
                     fin.text,
                     fin.metrics,
                 ));
-                self.set_state(SessionState::Done, Some(session_id.clone()));
+                if let Some(err) = commit_err {
+                    // Surface input failures after the transcript is recorded so
+                    // the pill can keep the error visible instead of flashing done.
+                    self.broadcaster.broadcast(&Event::error(
+                        Some(session_id.clone()),
+                        "commit_failed",
+                        Some(err.to_string()),
+                        None,
+                    ));
+                    self.set_state(SessionState::Error, Some(session_id.clone()));
+                } else {
+                    self.set_state(SessionState::Done, Some(session_id.clone()));
+                }
             }
             Err(err) => {
                 self.broadcaster.broadcast(&Event::error(
@@ -656,12 +667,19 @@ impl DaemonWorker {
                         continue;
                     }
 
-                    let source = match PipeWireSource::start() {
+                    let source = match LiveAudioSource::start() {
                         Ok(src) => src,
                         Err(err) => {
+                            let code = if err.kind() == io::ErrorKind::PermissionDenied {
+                                "mic_permission_denied"
+                            } else if cfg!(target_os = "macos") {
+                                "mic_start_failed"
+                            } else {
+                                "pipewire_start_failed"
+                            };
                             self.broadcaster.broadcast(&Event::error(
                                 Some(session_id.clone()),
-                                "pipewire_start_failed",
+                                code,
                                 Some(err.to_string()),
                                 None,
                             ));
@@ -786,11 +804,22 @@ fn prepare_socket_path(path: &Path) -> io::Result<()> {
 }
 
 struct DaemonInstanceGuard {
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     _listener: Option<UnixListener>,
+    #[cfg(all(unix, not(target_os = "linux")))]
+    lock_path: Option<PathBuf>,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(unix, not(target_os = "linux")))]
+impl Drop for DaemonInstanceGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.lock_path.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+#[cfg(unix)]
 fn daemon_lock_id(socket_path: &Path) -> u64 {
     let normalized =
         std::fs::canonicalize(socket_path).unwrap_or_else(|_| socket_path.to_path_buf());
@@ -826,11 +855,136 @@ fn try_acquire_daemon_lock(socket_path: &Path) -> Option<DaemonInstanceGuard> {
         }
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(all(unix, not(target_os = "linux")))]
+    {
+        let id = daemon_lock_id(socket_path);
+        let dir = socket_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("/tmp"));
+        let lock_path = dir.join(format!("lynx-voice-daemon-{id:016x}.sock"));
+        for attempt in 0..2 {
+            match UnixListener::bind(&lock_path) {
+                Ok(listener) => {
+                    return Some(DaemonInstanceGuard {
+                        _listener: Some(listener),
+                        lock_path: Some(lock_path),
+                    });
+                }
+                Err(err) if err.kind() == io::ErrorKind::AddrInUse && attempt == 0 => {
+                    match UnixStream::connect(&lock_path) {
+                        Ok(_) => return None,
+                        Err(conn_err)
+                            if matches!(
+                                conn_err.kind(),
+                                io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound
+                            ) =>
+                        {
+                            let _ = std::fs::remove_file(&lock_path);
+                        }
+                        Err(_) => return None,
+                    }
+                }
+                Err(err) if err.kind() == io::ErrorKind::AddrInUse => return None,
+                Err(err) => {
+                    eprintln!("[daemon] single-instance lock error: {err}");
+                    return Some(DaemonInstanceGuard {
+                        _listener: None,
+                        lock_path: None,
+                    });
+                }
+            }
+        }
+        None
+    }
+
+    #[cfg(not(unix))]
     {
         let _ = socket_path;
-        Some(DaemonInstanceGuard {})
+        Some(DaemonInstanceGuard { _listener: None })
     }
+}
+
+#[cfg(target_os = "macos")]
+fn spawn_macos_hotkey(
+    shared: Arc<Mutex<SharedState>>,
+    job_tx: mpsc::Sender<WorkerJob>,
+    next_session_seq: Arc<AtomicU64>,
+    default_engine: String,
+) {
+    use crate::macos::hotkey::{
+        self, HotkeyFilter, HotkeyIntent, HotkeyState, MacKeyEvent, binding_for_name,
+    };
+
+    let (key_tx, key_rx) = mpsc::channel::<MacKeyEvent>();
+    let filter = Arc::new(HotkeyFilter::default());
+    filter.set(binding_for_name(
+        &voice_config::load_settings().trigger_key,
+    ));
+    hotkey::spawn_listener(key_tx, Arc::clone(&filter));
+    let _ = thread::Builder::new()
+        .name("lynx-voice-hotkey".to_owned())
+        .spawn(move || {
+            let mut state = HotkeyState::default();
+            let mut warned_key = String::new();
+            while let Ok(event) = key_rx.recv() {
+                if event.target_pid > 0 {
+                    crate::macos::input::wake_app(event.target_pid);
+                }
+                let settings = voice_config::load_settings();
+                filter.set(binding_for_name(&settings.trigger_key));
+                if binding_for_name(&settings.trigger_key).is_none()
+                    && warned_key != settings.trigger_key
+                {
+                    eprintln!(
+                        "[hotkey] 当前快捷键“{}”在 macOS 上不受支持，请在设置中重新选择",
+                        settings.trigger_key
+                    );
+                    warned_key = settings.trigger_key.clone();
+                }
+                let active = shared
+                    .lock()
+                    .map(|s| s.active_ctl.is_some())
+                    .unwrap_or(false);
+                let Some(intent) = state.on_event(
+                    event,
+                    &settings.trigger_key,
+                    settings.trigger_mode,
+                    active,
+                ) else {
+                    continue;
+                };
+                match intent {
+                    HotkeyIntent::Start => {
+                        if !crate::macos::input::focused_element_editable(event.target_pid) {
+                            continue;
+                        }
+                        let Some((sid, ctl)) =
+                            try_begin_session(&shared, "Hotkey", None, &next_session_seq)
+                        else {
+                            continue;
+                        };
+                        if job_tx
+                            .send(WorkerJob::StartLive {
+                                session_id: sid.clone(),
+                                ctl,
+                                engine: default_engine.clone(),
+                                allow_twopass: true,
+                            })
+                            .is_err()
+                        {
+                            clear_active_ctl(&shared, &sid);
+                        }
+                    }
+                    HotkeyIntent::Stop => {
+                        signal_active_ctl(&shared, None, CTL_STOP);
+                    }
+                    HotkeyIntent::Cancel => {
+                        signal_active_ctl(&shared, None, CTL_CANCEL);
+                    }
+                }
+            }
+        });
 }
 
 /// Run the Unix domain socket daemon until `shutdown` command or `SIGINT`/`SIGTERM`.
@@ -879,6 +1033,33 @@ pub fn run_daemon(cfg: DaemonConfig) -> io::Result<()> {
     let worker_handle = thread::Builder::new()
         .name("voice-worker".into())
         .spawn(move || worker.run_loop(job_rx))?;
+
+    #[cfg(target_os = "macos")]
+    if cfg.hotkey_enabled {
+        if !crate::macos::input::accessibility_trusted(false) {
+            let _ = crate::macos::input::accessibility_trusted(true);
+            eprintln!(
+                "[hotkey] 未授予输入监听权限，请在“系统设置 → 隐私与安全性 → 系统与 App 保护覆盖（旧版为辅助功能）”中允许后才能使用快捷键"
+            );
+        }
+        let _ = thread::Builder::new()
+            .name("lynx-voice-mic-permission".into())
+            .spawn(|| {
+                if crate::macos::audio::request_microphone_access() {
+                    eprintln!("[audio] 麦克风权限已就绪");
+                } else {
+                    eprintln!(
+                        "[audio] 未授予麦克风权限，请在“系统设置 → 隐私与安全性 → 麦克风”中允许"
+                    );
+                }
+            });
+        spawn_macos_hotkey(
+            Arc::clone(&shared),
+            job_tx.clone(),
+            Arc::clone(&next_session_seq),
+            cfg.default_engine.clone(),
+        );
+    }
 
     let mut ui_supervisor = cfg
         .spawn_ui

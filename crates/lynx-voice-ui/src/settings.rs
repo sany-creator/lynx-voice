@@ -10,8 +10,8 @@
 use lynx_dioxus::prelude::*;
 
 use crate::config::{
-    HOTKEY_PRESETS, TriggerMode, UserSettings, copy_to_clipboard, display_hotkey,
-    load_settings, save_settings,
+    HOTKEY_PRESETS, TriggerMode, UserSettings, copy_to_clipboard, display_hotkey, load_settings,
+    save_settings,
 };
 use crate::state::APP_STATE;
 use crate::theme::{
@@ -205,8 +205,11 @@ pub fn SettingsWindow() -> Element {
                                 rsx! {
                                     button {
                                         key: "hk-{key_id}",
-                                        flex: "1",
+                                        flex_grow: "1",
+                                        flex_shrink: "1",
                                         height: "24px",
+                                        padding_left: "6px",
+                                        padding_right: "6px",
                                         margin_right: "{mr}",
                                         background_color: "{bg}",
                                         border_width: "1px",
@@ -224,6 +227,7 @@ pub fn SettingsWindow() -> Element {
                                             font_size: "12px",
                                             font_weight: if selected { "bold" } else { "normal" },
                                             color: "{fg}",
+                                            white_space: "nowrap",
                                             "{key_label}"
                                         }
                                     }
@@ -378,53 +382,57 @@ pub fn SettingsWindow() -> Element {
                 }
 
                 // Hairline divider
-                div {
-                    height: "1px",
-                    margin_left: "14px",
-                    margin_right: "14px",
-                    background_color: "{HAIRLINE}",
+                if cfg!(not(target_os = "macos")) {
+                    div {
+                        height: "1px",
+                        margin_left: "14px",
+                        margin_right: "14px",
+                        background_color: "{HAIRLINE}",
+                    }
                 }
 
-                // Row: Live text toggle switch
-                div {
-                    height: "44px",
-                    padding_left: "14px",
-                    padding_right: "14px",
-                    display: "flex",
-                    flex_direction: "row",
-                    align_items: "center",
-                    justify_content: "space-between",
-
-                    span {
-                        font_size: "13px",
-                        color: "{TEXT_PRIMARY}",
-                        "边说边显示文字"
-                    }
-
-                    button {
-                        width: "38px",
-                        height: "22px",
-                        border_radius: "11px",
-                        padding_left: "2px",
-                        padding_right: "2px",
-                        padding_top: "2px",
-                        padding_bottom: "2px",
-                        background_color: if cur.show_live_text { ACCENT_PRIMARY } else { SWITCH_OFF_BG },
+                // Row: Live text toggle switch (macOS has no inline preedit yet)
+                if cfg!(not(target_os = "macos")) {
+                    div {
+                        height: "44px",
+                        padding_left: "14px",
+                        padding_right: "14px",
                         display: "flex",
                         flex_direction: "row",
                         align_items: "center",
-                        justify_content: if cur.show_live_text { "flex-end" } else { "flex-start" },
-                        onclick: move |_| {
-                            let next_val = !cur.show_live_text;
-                            apply_update(&move |s| s.show_live_text = next_val);
-                        },
+                        justify_content: "space-between",
 
-                        div {
-                            width: "18px",
-                            height: "18px",
-                            border_radius: "9px",
-                            background_color: "{SWITCH_KNOB}",
-                            box_shadow: "{SWITCH_KNOB_SHADOW}",
+                        span {
+                            font_size: "13px",
+                            color: "{TEXT_PRIMARY}",
+                            "边说边显示文字"
+                        }
+
+                        button {
+                            width: "38px",
+                            height: "22px",
+                            border_radius: "11px",
+                            padding_left: "2px",
+                            padding_right: "2px",
+                            padding_top: "2px",
+                            padding_bottom: "2px",
+                            background_color: if cur.show_live_text { ACCENT_PRIMARY } else { SWITCH_OFF_BG },
+                            display: "flex",
+                            flex_direction: "row",
+                            align_items: "center",
+                            justify_content: if cur.show_live_text { "flex-end" } else { "flex-start" },
+                            onclick: move |_| {
+                                let next_val = !cur.show_live_text;
+                                apply_update(&move |s| s.show_live_text = next_val);
+                            },
+
+                            div {
+                                width: "18px",
+                                height: "18px",
+                                border_radius: "9px",
+                                background_color: "{SWITCH_KNOB}",
+                                box_shadow: "{SWITCH_KNOB_SHADOW}",
+                            }
                         }
                     }
                 }

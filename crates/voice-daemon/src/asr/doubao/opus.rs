@@ -20,7 +20,16 @@ type OpusCtlFn = unsafe extern "C" fn(*mut c_void, c_int, ...) -> c_int;
 type OpusEncodeFn = unsafe extern "C" fn(*mut c_void, *const i16, c_int, *mut u8, i32) -> i32;
 type OpusDestroyFn = unsafe extern "C" fn(*mut c_void);
 
-const LIB_CANDIDATES: &[&str] = &["libopus.so.0", "libopus.so", "libopus.0.dylib", "opus.dll"];
+const LIB_CANDIDATES: &[&str] = &[
+    "libopus.so.0",
+    "libopus.so",
+    "libopus.0.dylib",
+    "/opt/homebrew/lib/libopus.0.dylib",
+    "/usr/local/lib/libopus.0.dylib",
+    "/opt/homebrew/opt/opus/lib/libopus.0.dylib",
+    "/usr/local/opt/opus/lib/libopus.0.dylib",
+    "opus.dll",
+];
 
 /// Check whether a system `libopus` shared library can be loaded.
 pub fn is_opus_available(custom_path: Option<&str>) -> bool {
@@ -39,7 +48,10 @@ fn load_library(custom_path: Option<&str>) -> Result<Library, String> {
             return Ok(lib);
         }
     }
-    Err("system libopus not found (expected libopus.so.0)".to_owned())
+    Err(format!(
+        "system libopus not found (tried: {})",
+        LIB_CANDIDATES.join(", ")
+    ))
 }
 
 pub struct OpusEncoder {

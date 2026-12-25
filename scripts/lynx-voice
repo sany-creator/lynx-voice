@@ -1,18 +1,61 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SELF="$(readlink -f -- "${BASH_SOURCE[0]}")"
-ROOT_DIR="$(cd -- "$(dirname -- "${SELF}")/.." && pwd -P)"
+ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 SOCK="${XDG_RUNTIME_DIR:-/tmp}/lynx-voice.sock"
 LOG_DIR="${XDG_RUNTIME_DIR:-/tmp}/lynx-voice-logs"
-VC_BIN="${ROOT_DIR}/target/release/voice-cli"
-UI_BIN="${ROOT_DIR}/target/release/lynx-voice-ui"
+TARGET_VD_BIN="${ROOT_DIR}/target/release/voice-daemon"
+TARGET_VC_BIN="${ROOT_DIR}/target/release/voice-cli"
+TARGET_UI_BIN="${ROOT_DIR}/target/release/lynx-voice-ui"
+VC_BIN="${TARGET_VC_BIN}"
+UI_BIN="${TARGET_UI_BIN}"
+COMMIT_MODE="dry-run"
+IS_MAC=0
+if [[ "$(uname -s)" == "Darwin" ]]; then
+  COMMIT_MODE="mac"
+  IS_MAC=1
+fi
+SDK_PLATFORM="linux"
+SDK_LIB="liblynx.so"
+if [[ "$(uname -s)" == "Darwin" ]]; then
+  SDK_PLATFORM="macos"
+  SDK_LIB="libLynx.dylib"
+fi
+SDK_DIR="${ROOT_DIR}/../lynx-rust/.deps/lynx-sdk/current/${SDK_PLATFORM}"
+if [[ -f "${SDK_DIR}/${SDK_LIB}" ]]; then
+  export LYNX_DYLIB_PATH="${LYNX_DYLIB_PATH:-${SDK_DIR}/${SDK_LIB}}"
+  export LYNX_ICU_DATA_PATH="${LYNX_ICU_DATA_PATH:-${SDK_DIR}/icudtl.dat}"
+fi
+
+if (( IS_MAC )) && [[ -x "${TARGET_VD_BIN}" && -x "${TARGET_VC_BIN}" && -x "${TARGET_UI_BIN}" ]]; then
+  APP_DIR="${ROOT_DIR}/build/LynxVoice.app"
+  BUNDLE_VD="${APP_DIR}/Contents/MacOS/voice-daemon"
+  BUNDLE_VC="${APP_DIR}/Contents/MacOS/voice-cli"
+  BUNDLE_UI="${APP_DIR}/Contents/MacOS/lynx-voice-ui"
+  if [[ ! -x "${BUNDLE_VD}" || ! -x "${BUNDLE_VC}" || ! -x "${BUNDLE_UI}" \
+    || "${TARGET_VD_BIN}" -nt "${BUNDLE_VD}" \
+    || "${TARGET_VC_BIN}" -nt "${BUNDLE_VC}" \
+    || "${TARGET_UI_BIN}" -nt "${BUNDLE_UI}" ]]; then
+    "${ROOT_DIR}/scripts/build-macos-app.sh"
+  fi
+  VC_BIN="${BUNDLE_VC}"
+  UI_BIN="${BUNDLE_UI}"
+fi
 
 cmd="${1:-start}"
 shift || true
 
+config_file() {
+  if [[ "$(uname -s)" == "Darwin" ]]; then
+    echo "${HOME}/Library/Application Support/LynxVoice/lynxvoice.conf"
+  else
+    echo "${XDG_CONFIG_HOME:-${HOME}/.config}/fcitx5/conf/lynxvoice.conf"
+  fi
+}
+
 read_trigger_key() {
-  local conf="${XDG_CONFIG_HOME:-${HOME}/.config}/fcitx5/conf/lynxvoice.conf"
+  local conf
+  conf="$(config_file)"
   local raw=""
   if [[ -f "${conf}" ]]; then
     raw="$(awk -F= '
@@ -22,12 +65,12 @@ read_trigger_key() {
   fi
   case "${raw}" in
     "" ) echo "F8" ;;
-    Control_R) echo "右 Ctrl" ;;
-    Control_L) echo "左 Ctrl" ;;
-    Alt_R) echo "右 Alt" ;;
-    Alt_L) echo "左 Alt" ;;
-    Super_R) echo "右 Super" ;;
-    Super_L) echo "左 Super" ;;
+    Control_R) if [[ "$(uname -s)" == "Darwin" ]]; then echo "右 Control"; else echo "右 Ctrl"; fi ;;
+    Control_L) if [[ "$(uname -s)" == "Darwin" ]]; then echo "左 Control"; else echo "左 Ctrl"; fi ;;
+    Alt_R) if [[ "$(uname -s)" == "Darwin" ]]; then echo "右 Option"; else echo "右 Alt"; fi ;;
+    Alt_L) if [[ "$(uname -s)" == "Darwin" ]]; then echo "左 Option"; else echo "左 Alt"; fi ;;
+    Super_R) if [[ "$(uname -s)" == "Darwin" ]]; then echo "右 Command"; else echo "右 Super"; fi ;;
+    Super_L) if [[ "$(uname -s)" == "Darwin" ]]; then echo "左 Command"; else echo "左 Super"; fi ;;
     Shift_R) echo "右 Shift" ;;
     Shift_L) echo "左 Shift" ;;
     *) echo "${raw}" ;;
@@ -39,7 +82,10 @@ case "${cmd}" in
     exec "${ROOT_DIR}/scripts/start.sh" "$@"
     ;;
   ensure)
-    VD_BIN="${ROOT_DIR}/target/release/voice-daemon"
+    VD_BIN="${TARGET_VD_BIN}"
+    if (( IS_MAC )) && [[ -x "${ROOT_DIR}/build/LynxVoice.app/Contents/MacOS/voice-daemon" ]]; then
+      VD_BIN="${ROOT_DIR}/build/LynxVoice.app/Contents/MacOS/voice-daemon"
+    fi
     if [[ ! -x "${VD_BIN}" || ! -x "${UI_BIN}" ]]; then
       exit 1
     fi
@@ -50,7 +96,14 @@ case "${cmd}" in
       exit 0
     fi
     mkdir -p "${LOG_DIR}"
-    if command -v systemd-run >/dev/null 2>&1 && systemctl --user status >/dev/null 2>&1; then
+    if (( IS_MAC )) && [[ -d "${ROOT_DIR}/build/LynxVoice.app" ]]; then
+      open -n -g "${ROOT_DIR}/build/LynxVoice.app" \
+        --stdout /dev/null \
+        --stderr "${LOG_DIR}/daemon.log" \
+        --env "PATH=${PATH}" \
+        --env "HOME=${HOME}" \
+        --args --engine doubao --commit "${COMMIT_MODE}" --socket "${SOCK}" --ui-bin "${UI_BIN}"
+    elif command -v systemd-run >/dev/null 2>&1 && systemctl --user status >/dev/null 2>&1; then
       systemctl --user reset-failed lynx-voice-daemon >/dev/null 2>&1 || true
       env_args=()
       for var in WAYLAND_DISPLAY DISPLAY XDG_RUNTIME_DIR XDG_SESSION_TYPE DBUS_SESSION_BUS_ADDRESS HOME PATH; do
@@ -64,9 +117,9 @@ case "${cmd}" in
         --property="RestartSec=1" \
         --property="StandardOutput=append:${LOG_DIR}/daemon.log" \
         --property="StandardError=append:${LOG_DIR}/daemon.log" \
-        -- "${VD_BIN}" --engine doubao --commit dry-run --socket "${SOCK}" --ui-bin "${UI_BIN}"
+        -- "${VD_BIN}" --engine doubao --commit "${COMMIT_MODE}" --socket "${SOCK}" --ui-bin "${UI_BIN}"
     else
-      nohup "${VD_BIN}" --engine doubao --commit dry-run --socket "${SOCK}" --ui-bin "${UI_BIN}" \
+      nohup "${VD_BIN}" --engine doubao --commit "${COMMIT_MODE}" --socket "${SOCK}" --ui-bin "${UI_BIN}" \
         >>"${LOG_DIR}/daemon.log" 2>&1 </dev/null &
     fi
     ;;
@@ -81,7 +134,13 @@ case "${cmd}" in
   status)
     if [[ "${1:-}" == "--raw" ]]; then
       echo "Processes:"
-      pgrep -a -x 'voice-daemon|lynx-voice-ui' || echo "  (not running)"
+      pids="$(pgrep -x voice-daemon 2>/dev/null || true) $(pgrep -x lynx-voice-ui 2>/dev/null || true)"
+      pids="$(echo "${pids}" | tr ' ' ',' | sed 's/^,//;s/,$//')"
+      if [[ -n "${pids}" ]]; then
+        ps -p "${pids}" -o pid=,command=
+      else
+        echo "  (not running)"
+      fi
       if [[ -S "${SOCK}" && -x "${VC_BIN}" ]]; then
         echo "Daemon:"
         "${VC_BIN}" --socket "${SOCK}" status || true
@@ -98,6 +157,8 @@ case "${cmd}" in
     exec "${UI_BIN}" --mode settings --ipc "${SOCK}" "$@"
     ;;
   logs|log)
+    mkdir -p "${LOG_DIR}"
+    touch "${LOG_DIR}/daemon.log" "${LOG_DIR}/pill.log"
     tail -n 40 -f "${LOG_DIR}/daemon.log" "${LOG_DIR}/pill.log"
     ;;
   -h|--help|help)

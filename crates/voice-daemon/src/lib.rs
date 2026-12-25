@@ -9,6 +9,8 @@ pub mod commit;
 pub mod delivery;
 #[cfg(unix)]
 pub mod daemon;
+#[cfg(target_os = "macos")]
+pub mod macos;
 pub mod protocol;
 pub mod ring_buffer;
 #[cfg(unix)]

@@ -11,6 +11,9 @@ use std::time::{Duration, Instant};
 const STOP_WAIT_BUDGET: Duration = Duration::from_millis(500);
 
 fn has_display_env() -> bool {
+    if cfg!(target_os = "macos") {
+        return true;
+    }
     let nonempty = |key: &str| std::env::var_os(key).is_some_and(|v| !v.is_empty());
     nonempty("WAYLAND_DISPLAY") || nonempty("DISPLAY")
 }

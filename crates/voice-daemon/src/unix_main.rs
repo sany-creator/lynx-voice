@@ -15,15 +15,16 @@ USAGE:
     voice-daemon [OPTIONS]
 
 OPTIONS:
-    --socket <path>        Unix domain socket path (default: $XDG_RUNTIME_DIR/lynx-voice.sock)
+    --socket <path>        Unix domain socket path (default: $XDG_RUNTIME_DIR or /tmp)
     --engine <id>          Default registered engine (e.g. doubao | mock; default: doubao)
     --doubao-endpoint <u>  Override built-in Doubao WebSocket endpoint URL
     --doubao-identity <p>  Override device identity cache path
-    --libopus <path>       Explicit path to system libopus.so.0
+    --libopus <path>       Explicit path to system libopus library
     --cloud-timeout-ms <n> WebSocket connect timeout (default: 4000)
-    --commit <mode>        Commit router: dry-run | wl-copy | wtype (default: dry-run)
+    --commit <mode>        Commit router: dry-run | wl-copy | wtype | mac (default: dry-run)
     --ui-bin <path>        Explicit path to lynx-voice-ui binary (defaults to sibling)
     --no-ui                Do not spawn the floating pill UI subprocess
+    --no-hotkey            Do not listen for the global trigger key (macOS)
     --no-warmup            Skip pre-warming default ASR engine at startup
     -h, --help             Show this help message"
     );
@@ -77,6 +78,9 @@ fn parse_args() -> Result<Option<DaemonConfig>, String> {
             }
             "--no-ui" => {
                 cfg.spawn_ui = false;
+            }
+            "--no-hotkey" => {
+                cfg.hotkey_enabled = false;
             }
             "--no-warmup" => {
                 cfg.warmup_on_start = false;

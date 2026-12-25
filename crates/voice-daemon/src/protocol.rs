@@ -21,6 +21,7 @@ pub enum CommitMode {
     DryRun,
     WlCopy,
     Wtype,
+    Mac,
 }
 
 impl CommitMode {
@@ -29,6 +30,7 @@ impl CommitMode {
             Self::DryRun => "dry-run",
             Self::WlCopy => "wl-copy",
             Self::Wtype => "wtype",
+            Self::Mac => "mac",
         }
     }
 }
@@ -47,8 +49,9 @@ impl std::str::FromStr for CommitMode {
             "dry-run" | "dryrun" | "none" => Ok(Self::DryRun),
             "wl-copy" | "wlcopy" => Ok(Self::WlCopy),
             "wtype" => Ok(Self::Wtype),
+            "mac" | "macos" | "native" => Ok(Self::Mac),
             other => Err(format!(
-                "unknown commit mode '{other}' (expected: dry-run, wl-copy, wtype)"
+                "unknown commit mode '{other}' (expected: dry-run, wl-copy, wtype, mac)"
             )),
         }
     }
@@ -331,6 +334,8 @@ mod tests {
             Command::from_ndjson_line(r#"{"cmd":"shutdown"}"#).unwrap(),
             Command::Shutdown
         ));
+        assert_eq!("mac".parse::<CommitMode>().unwrap(), CommitMode::Mac);
+        assert_eq!(CommitMode::Mac.as_str(), "mac");
     }
 
     #[test]

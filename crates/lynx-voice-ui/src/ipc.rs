@@ -87,7 +87,11 @@ impl WaveformFilter {
 pub fn human_error_message(code: &str) -> &'static str {
     let c = code.trim().to_ascii_lowercase();
     match c.as_str() {
-        "pipewire_start_failed" | "audio_read_error" | "mic_silent_timeout" => "麦克风无响应",
+        "pipewire_start_failed"
+        | "mic_start_failed"
+        | "audio_read_error"
+        | "mic_silent_timeout" => "麦克风无响应",
+        "mic_permission_denied" => "麦克风权限未开启",
         "cloud_timeout" => "网络识别超时",
         "opus_missing" | "opus_error" => "缺少音频编码库",
         "commit_failed" => "文字输入失败",
@@ -616,6 +620,11 @@ mod tests {
     #[test]
     fn human_error_messages_map_expected_codes() {
         assert_eq!(human_error_message("pipewire_start_failed"), "麦克风无响应");
+        assert_eq!(human_error_message("mic_start_failed"), "麦克风无响应");
+        assert_eq!(
+            human_error_message("mic_permission_denied"),
+            "麦克风权限未开启"
+        );
         assert_eq!(human_error_message("audio_read_error"), "麦克风无响应");
         assert_eq!(human_error_message("mic_silent_timeout"), "麦克风无响应");
         assert_eq!(human_error_message("cloud_timeout"), "网络识别超时");
