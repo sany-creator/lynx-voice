@@ -13,12 +13,12 @@ path = "src/main.rs"
 
 [dependencies]
 voice-config = { path = "../voice-config" }
-lynx-dioxus = { path = "../../../lynx-rust/crates/lynx-dioxus" }
-lynx-host = { path = "../../../lynx-rust/crates/lynx-host" }
+lynx-dioxus = "0.3.0"
+lynx-host = "0.3.0"
 serde_json = "1.0"
 
 [build-dependencies]
-lynx-css-build = { path = "../../../lynx-rust/crates/lynx-css-build" }
+lynx-css-build = "0.3.0"
 
 [target.'cfg(windows)'.dependencies]
 arboard = { version = "3", default-features = false }

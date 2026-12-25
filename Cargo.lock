@@ -1040,10 +1040,14 @@ checksum = "b3bd0dd2cd90571056fdb71f6275fada10131182f84899f4b2a916e565d81d86"
 [[package]]
 name = "lynx-build-support"
 version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "37596b9224ae177a472d83e8cb37adbb71d2e0bb3e4a2c5713964400d67ff356"
 
 [[package]]
 name = "lynx-css-build"
 version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c62a00bf2556418c484910eb71a5044adad9608ed206ab264853e80b9e9fd205"
 dependencies = [
  "lynx-stylist-cssc",
  "serde_json",
@@ -1052,6 +1056,8 @@ dependencies = [
 [[package]]
 name = "lynx-dioxus"
 version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1ddf8fafb333649c42d0d46508a099f47e8c5da918c98651c514812fdae8fdde"
 dependencies = [
  "dioxus-core",
  "dioxus-core-macro",
@@ -1067,6 +1073,8 @@ dependencies = [
 [[package]]
 name = "lynx-dom"
 version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "88e33208f6b009464a4bfcd367a3034bf618a291f46f1925b8375898bb72f72b"
 dependencies = [
  "lynx-renderer",
 ]
@@ -1074,6 +1082,8 @@ dependencies = [
 [[package]]
 name = "lynx-host"
 version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1e50bc712cba5d7cf0f1dbb933f026655baec22821356b17877e222b3a10f9c7"
 dependencies = [
  "arboard",
  "block2 0.6.2",
@@ -1097,6 +1107,8 @@ dependencies = [
 [[package]]
 name = "lynx-renderer"
 version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "206c29fa4461464387673d502d0bab6e2d14e4318fda6afd47b640350e7e49f8"
 dependencies = [
  "lynx-renderer-sys",
 ]
@@ -1104,10 +1116,14 @@ dependencies = [
 [[package]]
 name = "lynx-renderer-sys"
 version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4467217a3f12f9d4ad8c0627c8b6e6e40c615e6e520665a65a2106a7bb5ea19f"
 
 [[package]]
 name = "lynx-stylist-cssc"
 version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cd8eab8b1eeb9d628809d710984563b1f9ec894d1d6a58bdfa4f30f29bbdd41c"
 dependencies = [
  "serde",
  "serde_json",
