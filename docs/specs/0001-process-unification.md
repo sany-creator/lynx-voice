@@ -72,7 +72,7 @@ lynx-voice
 
 ### 4.1 crates.io 依赖与 SDK 资源
 
-- `lynx-voice` / `lynx-voice-ui` 依赖 `lynx-host = "0.3.0"`、`lynx-dioxus = "0.3.0"`、`lynx-css-build = "0.3.0"`，均来自 crates.io。
+- `lynx-voice` / `lynx-voice-ui` 依赖 `lynx-host = "0.4.3"`、`lynx-dioxus = "0.4.3"`、`lynx-css-build = "0.4.3"`，均来自 crates.io。
 - 不允许在运行时从可执行文件向上扫描 `lynx-rust` 目录或写 `LYNX_DYLIB_PATH`；已移除 `configure_sdk_env()`。
 - `lynx-host` 构建脚本自动下载预编译 Lynx SDK 到 Cargo `OUT_DIR`。
 - `lynx-voice-ui/build.rs` 在 `LYNX_CSSC` / `LYNX_CACHE_DIR` 不可用时，从同一官方 GitHub Release tag 下载 `lynx-cssc` 到 `OUT_DIR`，仅用于编译 `src/pill.css`。
@@ -149,7 +149,7 @@ generation: u64
    ```
 
    期望：
-   - 使用 crates.io 的 `lynx-host` / `lynx-dioxus` / `lynx-css-build` 0.3.0；
+   - 使用 crates.io 的 `lynx-host` / `lynx-dioxus` / `lynx-css-build` 0.4.3；
    - 自动下载 macOS SDK 到 `target/release/build/lynx-host-*/out/lynx-sdk/...` 和 `lynx-cssc` 到 `target/release/build/lynx-voice-ui-*/out/...`；
    - `cargo test --release --workspace` 通过（包括 `runtime.rs` 下的 macOS headless pill 测试）。
 
