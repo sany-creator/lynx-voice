@@ -284,9 +284,9 @@ fn spawn_serve(socket: &Path) -> Result<Child, String> {
             .arg("--socket")
             .arg(socket)
             .stdin(Stdio::null());
-        return command
+        command
             .spawn()
-            .map_err(|e| format!("无法启动语音服务：{e}"));
+            .map_err(|e| format!("无法启动语音服务：{e}"))
     }
     #[cfg(not(target_os = "macos"))]
     {
