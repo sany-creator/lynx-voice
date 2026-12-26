@@ -17,12 +17,12 @@ required-features = ["legacy-windows"]
 
 [dependencies]
 voice-config = { path = "../voice-config" }
-lynx-dioxus = "0.3.0"
-lynx-host = "0.3.0"
+lynx-dioxus = "0.4.3"
+lynx-host = "0.4.3"
 serde_json = "1.0"
 
 [build-dependencies]
-lynx-css-build = "0.3.0"
+lynx-css-build = "0.4.3"
 
 [target.'cfg(windows)'.dependencies]
 arboard = { version = "3", default-features = false }

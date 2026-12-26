@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const DEFAULT_SDK_REPO: &str = "sany-creator/lynx-rust";
-const DEFAULT_SDK_TAG: &str = "lynx-sdk-fb3beae2-429158e2";
+const DEFAULT_SDK_TAG: &str = "lynx-sdk-fb3beae2-78cae6b4";
 
 fn host_target() -> Option<(&'static str, &'static str)> {
     match (env::consts::OS, env::consts::ARCH) {

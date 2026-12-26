@@ -15,7 +15,7 @@ path = "src/main.rs"
 voice-daemon = { path = "../voice-daemon" }
 voice-config = { path = "../voice-config" }
 lynx-voice-ui = { path = "../lynx-voice-ui" }
-lynx-host = "0.3.0"
+lynx-host = "0.4.3"
 serde_json = "1.0"
 
 [target.'cfg(unix)'.dependencies]
